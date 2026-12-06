@@ -19,6 +19,19 @@ Status on 2026-12-07. `[x]` done and verified, `[ ]` open. Nothing has been push
 - [x] Git history recreated without the university e-mail address; tree and history scanned for secrets
 - [x] Audit package built (`AhdComic-PreRelease-Audit.zip`)
 
+## Round 2 (after the independent pre-review of the first package)
+
+- [x] AHD-01 session token for every `/api/` request; regression test
+- [x] AHD-02 symbolic links, linked folders and hard links refused in project, output and static paths; regression test
+- [x] AHD-03 project and output files limited to fixed names and types; restrictive policy on API answers; regression test
+- [x] Plain-http provider addresses limited to this computer; provider answers size-limited
+- [x] AI output validated (types, counts, lengths, coordinates)
+- [x] Models verified by SHA-256 on every load; one pin list; `--verify` fails on missing required files
+- [x] Test hooks and leftover server-mode code removed
+- [x] Audit documents updated; second package built (`AhdComic-PreRelease-Audit-v2.zip`)
+- [ ] Decision: remove the two optional models from the first release, or keep them optional (`LICENSE_AUDIT.md` section 7)
+- [ ] Second look by the independent reviewer
+
 ## Waiting for the independent review
 
 - [ ] Independent reviewer has gone through `SECURITY_AUDIT.md` and `LICENSE_AUDIT.md`
@@ -31,7 +44,7 @@ Status on 2026-12-07. `[x]` done and verified, `[ ]` open. Nothing has been push
 - [ ] A real translation provider (DeepL and one OpenAI-compatible API) with a real key
 - [ ] Vision model reader and the per-box AI button with a real provider
 - [ ] Safari and Firefox
-- [ ] Windows and Linux (install, model download, run)
+- [ ] Windows and Linux (install, model download, run; on Windows also the link protections and the launcher, which is macOS-only)
 - [ ] Run with the network disconnected
 
 ## Publishing (only after the author's explicit approval)

@@ -24,9 +24,11 @@ browser (public/)                                   local server (server.js, 127
 
 | File | Lines | Role |
 |---|---|---|
-| `server.js` | ~310 | HTTP server on Node.js built-ins only (`node:http`, `node:sqlite`, `node:fs`). Request gate (Host / Origin / Sec-Fetch-Site / method), static files, local folder access, projects, key store, translation cache, provider proxy. |
+| `server.js` | ~420 | HTTP server on Node.js built-ins only (`node:http`, `node:sqlite`, `node:fs`). Request gate (Host / Origin / Sec-Fetch-Site / method / session token), link-safe file helpers, static files, local folder access, projects, key store, translation cache, provider proxy. |
 | `public/app.js` | ~1830 | Application state, page list, editor, typesetting (fitting text to bubble shapes), erase tools, JSON export/import, ZIP/CBZ/PDF writers, project save/restore. |
 | `public/local.js` | ~650 | `LocalReader`: PaddleOCR pipeline (detection, recognition, reading order, bubble grouping, vertical and tilted text), optional comic-text-detector + manga-ocr path, LaMa inpainting. |
+| `public/auth.js` | ~45 | Takes the session token from the address the launcher opens, keeps it in the page's own storage and adds it to every request to the app's API. |
+| `public/models.json` | — | Pinned revision, size and SHA-256 of every model file; read by the download script and by `local.js`. |
 | `public/i18n.js`, `public/lang/tr.*.js` | ~420 | Interface language. English strings are the source; other languages are dictionaries keyed by the English string. |
 | `tools/download-models.mjs` | ~130 | Downloads models from Hugging Face at pinned revisions and verifies SHA-256. |
 | `tools/ocr.swift` | ~30 | Optional macOS helper that calls Apple's Vision text recognition. |
@@ -52,14 +54,16 @@ browser (public/)                                   local server (server.js, 127
 
 | Location | Content |
 |---|---|
+| `.session-token` (mode 0600) | Random secret required on every `/api/` request (header `x-ahd-token`). Created at first start; delete it to rotate. |
 | `ahdcomic.db` (SQLite, mode 0600) | `ukeys(owner, id, key)`: API keys by provider address. `tr_cache(provider, lang, src, tr)`: translation cache. |
-| `projects/<name>/` | `state.json`, original pages, rendered pages. |
+| `projects/<name>/` | Only `state.json`, `orig-NNN.png`, `out-NNN.jpg`; other names are refused. |
 | `output/<name>/` | saved pages and CBZ files. |
-| Browser `localStorage` | settings (`ahdcomic`), interface language (`ahdcomic.ui`). No keys. |
-| Browser cache | model files served from `/models/`. |
+| Browser `localStorage` | settings (`ahdcomic`), interface language (`ahdcomic.ui`), session token (`ahdcomic.token`). No API keys. |
+| Browser Cache Storage | model files, stored under a key that includes their SHA-256 and re-verified on every load. |
 
-`AHD_DATA` moves the database, `projects/` and `output/` to another folder. `PORT` changes the port. No other
-environment variable is read (`HOME` is used to expand `~` in a folder path).
+`AHD_DATA` moves the database, the token, `projects/` and `output/` to another folder. `PORT` changes the port.
+`AHD_ALLOW_HTTP=1` allows plain-http provider addresses on other machines. No other environment variable is read
+(`HOME` is used to expand `~` in a folder path).
 
 ## Compatibility with earlier data
 
@@ -71,3 +75,12 @@ placeholder texts are recognised, and the stored target-language value `Türkçe
 
 No account system, no remote access mode, no fetching of pages from websites, no URL import, no browser bookmarklet,
 no telemetry, no automatic update, no CDN resources.
+
+## Request gate, in order
+
+1. `Host` must be exactly `localhost:<port>` or `127.0.0.1:<port>`.
+2. `Origin`, when present, must be the app's own origin; `Sec-Fetch-Site`, when present, must be `same-origin` or `none`.
+3. Only GET, HEAD and POST.
+4. Every path under `/api/` needs the session token in the `x-ahd-token` header (compared in constant time) and gets
+   the response header `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox`.
+5. Static files (`public/`, `/models/`, `/ort/`) need no token: they contain no user data and no secret.

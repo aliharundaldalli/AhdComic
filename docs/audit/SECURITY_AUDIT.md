@@ -15,6 +15,51 @@ How each item was checked:
 - **S — source review only** (read, not executed against an attack)
 - **N — not tested**
 
+## 0. Round 2 — findings of the independent pre-review (added 2026-12-07)
+
+An independent pre-review of the first package (commit `9740c7b`) confirmed the file digests and the 23 tests and
+reported three new findings (AHD-01 to AHD-03) and a list of hardening items. Each of the three was first reproduced
+as a failing test on `9740c7b`, then fixed; the same tests pass now (`TEST_RESULTS.md`, section 8). The review also
+judged that the first report had under-rated local risks; that criticism is accepted: "it only listens on localhost"
+was treated as if it meant "only the user can reach it".
+
+Line numbers in this section refer to the commit of the v2 package. Line numbers in sections 1–2 are those of
+`9740c7b` and have shifted since.
+
+### Fixed in round 2
+
+| # | Severity | Where (v2) | Description | Reproduced before the fix | Fix | Regression test |
+|---|---|---|---|---|---|---|
+| AHD-01 | Medium | `server.js:52-76`, `218-223`; `public/auth.js` | No access control between users of the same computer: any local process could call the API, list providers and have a saved key used through the proxy. File mode 0600 on the database did not help. | Yes — every `/api/` path answered a request that carried no secret. (Reproduced as "a local process without any secret"; a second operating-system account was not available here, the reviewer used one.) | Random 256-bit session token in `.session-token` (mode 0600, created with `O_EXCL`), required in the `x-ahd-token` header on every `/api/` request, compared in constant time. Handed to the browser in the URL fragment by the launcher / the printed address, kept in the page's own storage. Not accepted from the query string or a cookie; never returned by any endpoint. | "AHD-01: the API needs the session token…" |
+| AHD-02 | Medium | `server.js:78-114`, `254-340`, `392-410` | Symbolic links were followed: a link inside a project or output folder (or a linked folder) let `/api/project/get`, `/api/project/put`, `/api/save` and `/api/cbz` read and overwrite files outside the data folder. | Yes — `read through a link: 200`. | `safeDir` / `safeRead` / `safeWrite`: the sub-folder must be a real directory whose resolved path equals the expected one; the file is checked with `lstat`, opened with `O_NOFOLLOW`, re-checked with `fstat`; links, non-files and hard-linked files are refused; deleting a linked project removes the link only; CBZ leaves linked pages out; static files must resolve inside their folder; the OCR temp file is created exclusively with mode 0600. | "AHD-02: symbolic links cannot take project, output or static files outside their folders" (read, write, linked folder, listing, delete, save, CBZ in and out, static) |
+| AHD-03 | Medium | `server.js:50`, `116-118`, `218-221`, `254-298` | `/api/project/put` stored any file name; `/api/project/get` served `.html` as `text/html` from the app's origin with no CSP. | Yes — `put evil.html` accepted. | Project files are limited to `state.json`, `orig-NNN.png`, `out-NNN.jpg`; `state.json` must parse as a JSON object, pages must start with an image signature; output files must be images with an image extension; the response type comes from the fixed name list; every `/api/` response carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox` plus `nosniff`. | "AHD-03: project and output files are limited…" |
+
+### Hardening items from the review
+
+| Item | Status | What was done / why not |
+|---|---|---|
+| Keys sent over plain http | done | `http` provider addresses are refused unless the host is this computer (`localhost`, `127.x`, `[::1]`); `AHD_ALLOW_HTTP=1` lifts it deliberately. `server.js:371-375`. Test: "plain http only to this computer". |
+| No size limit on provider answers | done | Answers are read as a stream and cut off at 32 MB with a 502. `server.js:382-387`. Same test. |
+| AI-returned coordinates, types, lengths, counts | done | `aiItems()` in `public/app.js:440-463`: only plain row objects, at most 400 rows, four finite coordinates clamped to 0–1000, text and translation limited to 2000 characters, `kind` limited to two values. Translations from the text API and from JSON import are length-limited and type-checked the same way. Manual check with hostile values is recorded in `TEST_RESULTS.md` section 8; the vision reader itself could not be run against a real provider. |
+| Model cache not tied to versions and digests | done | One pin list (`public/models.json`) for the download script and the app. `public/local.js:10-70` verifies SHA-256 on every load (network or browser store), stores under a key that contains the digest, discards a copy that does not match and deletes the old unverified store. Manual test: a tampered stored copy was detected and replaced. |
+| `--verify` succeeded with files missing | done | Fails (exit 1) when a file of the default set is missing or any present file mismatches; optional files may be absent. Test: "model pins…". |
+| Test hooks in production code | done | `window.AHD_MOCK`, `AHD_CHAT_MOCK`, `AHD_NO_TR`, `AHD_NO_SAVE`, `AHD_PADDLE` removed. Test: "no test hooks and no leftover server-mode code". |
+| Unused server-mode code | done | `publicMode`, the IndexedDB workspace, `restoreLocal` / `clearLocal`, the *Clear work* button and the `public` / `user` fields of `/api/info` removed. Same test. |
+| Unencrypted keys in SQLite | open (O1) | Unchanged; now additionally behind the token. An OS keychain would need a native dependency or per-platform helpers. |
+| Removing the two models with unclear licenses | evaluated, decision left to the author | See `LICENSE_AUDIT.md`, section 7. |
+
+### Residual risks after round 2
+
+| # | Severity | Description |
+|---|---|---|
+| R1 | Low | The token protects against callers that cannot read `.session-token`. Programs running as the same user, and administrators, can read it. |
+| R2 | Low | The token is long-lived (until the file is deleted) and is kept in the browser's `localStorage` for the app's origin. An XSS in the app would expose it; none was found and the CSP forbids inline script. Anyone who sees the printed start-up line (terminal scrollback, screen sharing, shell logs) learns it. |
+| R3 | Low | Link checks and the file open are separate steps (time-of-check / time-of-use) for path components above the file itself. `O_NOFOLLOW` covers only the last component. Exploiting it needs write access to the data folder during the request. |
+| R4 | Not tested | Windows: there is no `O_NOFOLLOW`; the `lstat` and `realpath` checks still run, but junctions and reparse points were not tested. The AHD-02 test is skipped on Windows. |
+| R5 | Low | `/api/list` and `/api/file` still read any folder the user account can read (content-checked images only). By design; now behind the token. |
+| R6 | Info | The character dictionaries (`models/paddle/*.json`) are derived from the pinned `.yml` files by the download script and are not themselves pinned. A changed dictionary could only make OCR output wrong text. |
+| R7 | Info | With `https`, or with `AHD_ALLOW_HTTP=1`, the proxy will contact private-network addresses the user enters. |
+
 ## 1. Findings
 
 Severity: Critical / High / Medium / Low / Informational.

@@ -1,6 +1,12 @@
 // Turkish interface strings for server.js (and tools/ocr.swift, whose error is relayed by the server). Keys are the English source strings.
 Object.assign(window.AHD_TR = window.AHD_TR || {}, {
   'forbidden': 'yasak',
+  'not signed in': 'Bu tarayıcı çalışan AhdComic ile eşleşmemiş. Terminalde yazan adresi (sonu #token=… ile biten) açın.',
+  'links are not allowed here': 'burada bağlantı (link) dosyalarına izin verilmez',
+  'invalid file': 'geçersiz dosya',
+  'file name not allowed': 'bu dosya adına izin verilmez',
+  'Unencrypted http addresses are only allowed on this computer (localhost)': 'Şifresiz http adreslerine yalnızca bu bilgisayarda (localhost) izin verilir',
+  'The answer of the provider is too large': 'Sağlayıcının yanıtı çok büyük',
   'method not allowed': 'bu yönteme izin yok',
   'invalid request': 'geçersiz istek',
   'not found': 'bulunamadı',

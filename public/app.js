@@ -91,28 +91,9 @@ function resetPages() {
 
 /* ---------- Project: the work is written to disk (projects/<name>/) and can be reopened where it was left ---------- */
 let projectName = '';
-let publicMode = false; // server mode: no page is written to the server, everything stays in this tab's memory
 const num = (i) => String(i + 1).padStart(3, '0');
-// Browser storage (IndexedDB): in server mode the work is saved in this browser, not on the server; after a reload
-// or after the tab is closed and reopened it continues where it left off. No page is sent to the server.
-const idb = (() => {
-  let dbp;
-  const open = () => dbp || (dbp = new Promise((ok, bad) => {
-    const r = indexedDB.open('ahdcomic', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('files');
-    r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error);
-  }));
-  const tx = async (mode, fn) => {
-    const db = await open();
-    return new Promise((ok, bad) => { const t = db.transaction('files', mode), q = fn(t.objectStore('files')); t.oncomplete = () => ok(q && q.result); t.onerror = () => bad(t.error); t.onabort = () => bad(t.error); });
-  };
-  return { put: (k, v) => tx('readwrite', (st) => st.put(v, k)), get: (k) => tx('readonly', (st) => st.get(k)), clear: () => tx('readwrite', (st) => st.clear()) };
-})();
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); // file and project names are untrusted
-const LOCAL = '@browser'; // name of the single workspace in server mode
-const projPut = (name, body) => (publicMode
-  ? idb.put(name, body)
-  : fetch(`/api/project/put?project=${encodeURIComponent(projectName)}&name=${name}`, { method: 'POST', body }));
+const projPut = (name, body) => fetch(`/api/project/put?project=${encodeURIComponent(projectName)}&name=${name}`, { method: 'POST', body });
 let saveChain = Promise.resolve(), stateTimer = null;
 const queueSave = (fn) => { saveChain = saveChain.then(fn).catch((e) => console.warn('project save', e)); return saveChain; };
 const plainItems = (p) => p.items.map(({ auto, ...it }) => it);
@@ -131,7 +112,6 @@ function saveOut(p) {
   saveState();
 }
 async function refreshProjects() {
-  if (publicMode) return;
   let list = await (await fetch('/api/projects')).json().catch(() => []);
   if (!Array.isArray(list)) list = [];
   $('projBox').hidden = !list.length;
@@ -153,33 +133,6 @@ async function openProject(name) {
   }
   projectName = name; S.project = name; $('project').value = name; persist();
   drawList(); status(t('Opened "{0}": {1} pages.', name, pages.length));
-}
-
-// In server mode: restores the work kept in browser storage (when the page is reloaded).
-async function restoreLocal() {
-  try {
-    const raw = await idb.get('state.json');
-    if (!raw) return;
-    const st = JSON.parse(raw), list = [];
-    for (const [i, sp] of st.pages.entries()) {
-      status(t('Restoring previous work… {0}/{1}', i + 1, st.pages.length));
-      const orig = await idb.get(`orig-${num(i)}.png`);
-      if (!orig) return status('');
-      const out = sp.hasOut ? (await idb.get(`out-${num(i)}.jpg`)) || null : null;
-      list.push({ id: i, w: sp.w, h: sp.h, orig, out, items: sp.items || [], erases: sp.erases || [], clean: null, undo: [], state: sp.state || 'new', error: '' });
-    }
-    resetPages(); LocalReader.reset();
-    pages = list; $('pages').classList.toggle('strip', !!st.strip);
-    projectName = LOCAL;
-    if (st.project) { S.project = st.project; $('project').value = st.project; persist(); }
-    drawList(); status(t('Previous work restored: {0} pages. (Stored in this browser; "Clear work" deletes it.)', pages.length));
-  } catch (e) { console.warn('restore', e); status(''); }
-}
-async function clearLocal() {
-  if (!confirm(t('Delete the work stored in this browser (pages, translations, edits)?'))) return;
-  await saveChain; projectName = '';
-  await idb.clear().catch(() => {});
-  resetPages(); drawList(); status(t('Work cleared.'));
 }
 
 /* ---------- Undo: per-page operation history ---------- */
@@ -304,8 +257,7 @@ async function loadBlobs(blobs) {
     await addPage(c);
   }
   // Write the project to disk: the original pages once, the state on every change.
-  await saveChain; projectName = window.AHD_NO_SAVE ? '' : publicMode ? LOCAL : S.project; // test hook: project saving is off
-  if (projectName === LOCAL) queueSave(() => idb.clear()); // new chapter: the previous work in the browser is deleted
+  await saveChain; projectName = S.project;
   pages.forEach((p, i) => queueSave(() => projPut(`orig-${num(i)}.png`, p.orig)));
   saveState(); queueSave(refreshProjects);
   status(t('{0} pages ready ({1}).', pages.length, strip ? 'manhwa' : 'manga'));
@@ -394,7 +346,6 @@ async function api(base, path, body) {
   return j;
 }
 async function chat(base, model, messages, extra = null) {
-  if (window.AHD_CHAT_MOCK) return window.AHD_CHAT_MOCK(messages); // test hook
   if (!haveKeys.has(base)) throw new Error(t('No API key entered'));
   if (!model) throw new Error(t('No model selected'));
   // Tried in order: with the extra settings, without them, and finally without response_format (not every provider knows all of them).
@@ -479,7 +430,6 @@ function contextText() {
 }
 
 async function readPage(page) {
-  if (window.AHD_MOCK) return window.AHD_MOCK(page); // test hook
   if (S.reader !== 'api') return LocalReader.read(page, status, S.reader === 'vision' ? 'vision' : 'paddle');
   const same = S.tr === 'same';
   const raw = await chat(S.baseUrl, S.models[S.baseUrl], [
@@ -490,7 +440,26 @@ async function readPage(page) {
     ] },
   ]);
   const j = parseJSON(raw);
-  return Array.isArray(j) ? j : (j.items || []);
+  return aiItems(Array.isArray(j) ? j : j.items);
+}
+// What a vision model returns is untrusted data: only plain row objects are kept, their number, the length of the
+// texts, the kind and the coordinates (0–1000, four finite numbers) are bounded; everything else is dropped.
+const AI_MAX_ITEMS = 400, AI_MAX_TEXT = 2000;
+const aiText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, AI_MAX_TEXT) : '');
+function aiItems(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const r of list) {
+    if (out.length >= AI_MAX_ITEMS) break;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const b = Array.isArray(r.box_2d) ? r.box_2d : r.box;
+    if (!Array.isArray(b) || b.length !== 4) continue;
+    const box = b.map((n) => Math.max(0, Math.min(1000, Number(n))));
+    const text = aiText(r.text);
+    if (!box.every(Number.isFinite) || !text) continue;
+    out.push({ box, text, tr: aiText(r.tr), kind: r.kind === 'art' ? 'art' : 'bubble' });
+  }
+  return out;
 }
 
 // Converts lines written in ALL CAPS to sentence case; translation engines understand them much better that way.
@@ -533,7 +502,8 @@ async function translateRemote(texts, pageTexts) {
   if (!haveKeys.has(S.tr)) throw new Error(t('No translation API key entered'));
   if (S.tr === 'deepl') {
     const j = await api('deepl', '/translate', { text: texts, target_lang: dstLang()[1], context: pageTexts.join(' ') });
-    return j.translations.map((t) => t.text);
+    if (!Array.isArray(j.translations) || j.translations.length !== texts.length) throw new Error(t('The number of translated lines did not match'));
+    return j.translations.map((x) => aiText(x && x.text));
   }
   const raw = await chat(S.tr, S.models[S.tr], [
     { role: 'system', content: `You translate comic dialogue into natural, fluent ${dstName()}. Match each speaker's tone, keep names consistent, and keep lines about as short as the source. The lines come from OCR: silently correct obvious OCR mistakes (wrong letters, missing or merged words) from context before translating. If a line's meaning cannot be recovered reliably, do not invent one; return an empty string for that line. Write plain text only: never wrap sound effects or emphasis in asterisks, underscores or any other markup. Return JSON only: {"tr":["..."]} with exactly one translation per input line, in the same order.` },
@@ -542,7 +512,7 @@ async function translateRemote(texts, pageTexts) {
   const j = parseJSON(raw);
   const out = Array.isArray(j) ? j : j.tr;
   if (!Array.isArray(out) || out.length !== texts.length) throw new Error(t('The number of translated lines did not match'));
-  return out.map(String);
+  return out.map(aiText);
 }
 
 // Average stroke width (pixels) of the text in a box: ink area / edge length. Meant for boxes with a flat background.
@@ -592,7 +562,7 @@ async function processPage(page) {
     const items = [];
     for (const r of raw) {
       if (r.px) { const it = { box: r.px, text: r.text, tr: '', kind: r.kind, skip: false, conf: r.conf }; if (r.parts) it.parts = r.parts; items.push(it); continue; }
-      const b = r.box_2d || r.box;
+      const b = r.box; // rows from a vision model, already checked by aiItems()
       if (!Array.isArray(b) || b.length !== 4 || !r.text) continue;
       const y0 = Math.min(b[0], b[2]) / 1000 * page.h, y1 = Math.max(b[0], b[2]) / 1000 * page.h;
       const x0 = Math.min(b[1], b[3]) / 1000 * page.w, x1 = Math.max(b[1], b[3]) / 1000 * page.w;
@@ -600,7 +570,7 @@ async function processPage(page) {
       items.push({ box: [x0, y0, x1 - x0, y1 - y0].map(Math.round), text: String(r.text), tr: String(r.tr || ''), kind: r.kind || 'bubble', skip: false });
     }
     if (!noTranslate && S.reader !== 'api' && S.tr === 'same') throw new Error(t('With local reading, choose a provider as "Translator"'));
-    if (!noTranslate && S.tr !== 'same' && S.tr !== 'none' && !window.AHD_NO_TR) {
+    if (!noTranslate && S.tr !== 'same' && S.tr !== 'none') {
       const tr = await translateTexts(items.map((i) => i.text));
       items.forEach((it, k) => { it.tr = tr[k]; });
     }
@@ -1283,7 +1253,7 @@ async function inkColor(p, box, min = 0.03) { // min: how much "extra" of the co
 }
 async function askAI(p, it) {
   const base = S.baseUrl, model = S.models[base];
-  if (!window.AHD_CHAT_MOCK && (!haveKeys.has(base) || !model)) {
+  if (!haveKeys.has(base) || !model) {
     const msg = !haveKeys.has(base) ? t('To ask the AI, first enter the API key of the vision model under "Reading the page" in the left panel.')
       : t('The API key is saved but no model is selected. Press "Fetch models" in the left panel and choose a model from the model box.');
     status(msg); alert(msg); return;
@@ -1307,7 +1277,7 @@ async function askAI(p, it) {
     const bb = await createImageBitmap(p.orig, it.box[0], it.box[1], Math.max(1, it.box[2]), Math.max(1, it.box[3]));
     const bc = makeCanvas(bb.width, bb.height); bc.getContext('2d').drawImage(bb, 0, 0); bb.close();
     it.kind = LocalReader.flat(bc) ? 'bubble' : 'art';
-    it.text = String(j.text || ''); it.tr = plainTr(j.tr || ''); it.ai = true; // ai: the effect is erased too when the page is drawn
+    it.text = aiText(j.text); it.tr = plainTr(aiText(j.tr)); it.ai = true; // ai: the effect is erased too when the page is drawn
     if (!it.color) { // if no color was chosen by hand, take the effect's own color; make the outline contrasting and on so it reads on any background
       const ink = await inkColor(p, it.box).catch(() => null);
       if (ink) { it.color = ink; if (it.sw === undefined || it.sw === null) it.sw = 0.18; }
@@ -1617,7 +1587,6 @@ async function downloadAs(kind) {
 }
 const downloadCbz = () => downloadAs('cbz');
 async function saveCbz() {
-  if (publicMode) return downloadCbz();
   if (!(await saveAll())) return;
   const r = await fetch('/api/cbz?project=' + encodeURIComponent(S.project), { method: 'POST' }), j = await r.json();
   status(r.ok ? t('CBZ written ({0} pages): {1}', j.pages, j.file) : t('Could not write the CBZ: {0}', t(j.error)));
@@ -1660,7 +1629,7 @@ async function applyImport() {
   const index = new Map();
   pages.forEach((p, pi) => p.items.forEach((it) => { const key = norm(it.text); if (!key) return; if (!index.has(key)) index.set(key, []); index.get(key).push([pi, it]); }));
   const touched = new Set(), used = new Set(); let n = 0, missing = 0, moved = 0, unsure = 0;
-  const apply = (pi, it, tr) => { used.add(it); if (!touched.has(pages[pi])) snap(pages[pi]); it.tr = plainTr(tr); touched.add(pages[pi]); n++; };
+  const apply = (pi, it, tr) => { used.add(it); if (!touched.has(pages[pi])) snap(pages[pi]); it.tr = plainTr(tr).slice(0, AI_MAX_TEXT); touched.add(pages[pi]); n++; };
   const todo = [];
   // Pass 1: boxes whose text matches (first at its own id, otherwise the box with the same text on the nearest page).
   for (const r of rows) {
@@ -1718,11 +1687,11 @@ $('save').onclick = saveAll;
 $('dl').onclick = () => downloadAs($('dlKind').value);
 $('openProj').onclick = () => $('projects').value && openProject(decodeURIComponent($('projects').value));
 $('delProj').onclick = async () => { const n = decodeURIComponent($('projects').value || ''); if (n && confirm(t('Delete the project "{0}"? (pages saved to the output folder are kept)', n))) { await fetch('/api/project/delete?project=' + encodeURIComponent(n), { method: 'POST' }); if (projectName === n) projectName = ''; refreshProjects(); } };
-// In server mode the folder path and the macOS OCR options are hidden, the exit button is shown.
+// The macOS OCR option is offered only on macOS.
 fetch('/api/info').then((r) => r.json()).then((info) => {
-  if (info.public || !info.mac) { const o = $('reader').querySelector('option[value=vision]'); if (o) o.remove(); if (S.reader === 'vision') { S.reader = 'local'; persist(); syncForm(); } }
+  if (!info.mac) { const o = $('reader').querySelector('option[value=vision]'); if (o) o.remove(); if (S.reader === 'vision') { S.reader = 'local'; persist(); syncForm(); } }
 }).catch(() => {});
-fetch('/api/info').then((r) => r.json()).then((info) => { if (!info.public) refreshProjects(); }).catch(() => {});
+refreshProjects().catch(() => {});
 $('toggle').onclick = () => setOrig(!showOrig);
 $('editClose').onclick = () => { selected = null; drawList(); drawEditor(); };
 // Working page by page: go to the previous / next page (left / right arrow on the keyboard).

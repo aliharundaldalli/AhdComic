@@ -8,6 +8,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { spawn } = require('node:child_process');
 const os = require('node:os');
+const crypto = require('node:crypto');
 
 const PORT = Number(process.env.PORT) || 4747;
 const ROOT = path.join(__dirname, 'public');
@@ -45,8 +46,80 @@ const CSP = [
 // True when `file` is `base` itself or lies inside it (plain startsWith would also accept sibling folders such as "models-old").
 const inside = (base, file) => { const rel = path.relative(base, file); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
 
-// API keys live only in this file; they are never sent back to the browser.
+// Answers of the API are data for the page's own code. They are never documents: no scripts, no frames, no navigation.
+const API_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox";
+class Refused extends Error { constructor(status, message) { super(message); this.status = status; } }
+
+/* ---------- Session token ----------
+   Listening on 127.0.0.1 keeps other machines out, but not other user accounts on the same computer: any local process
+   can connect to the port. So every /api/ request must carry a secret that only the user who started the server can
+   read: a random token stored in the data folder with owner-only permissions. The launcher (or the address printed at
+   start) hands it to the browser in the URL fragment, which is never sent over the network; the page keeps it in its
+   own storage and sends it in the x-ahd-token header. It is not a cookie: cookies are shared between all ports of
+   localhost and are attached automatically by the browser, a header is neither. */
+const TOKEN_FILE = path.join(DATA, '.session-token');
+const NOFOLLOW = fs.constants.O_NOFOLLOW || 0; // not available on Windows; the lstat checks below still apply there
 fs.mkdirSync(DATA, { recursive: true, mode: 0o700 }); // AHD_DATA may name a folder that does not exist yet
+let TOKEN = '';
+try { if (fs.lstatSync(TOKEN_FILE).isFile()) TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch { /* first start */ }
+if (!/^[A-Za-z0-9_-]{43}$/.test(TOKEN)) {
+  TOKEN = crypto.randomBytes(32).toString('base64url');
+  fs.rmSync(TOKEN_FILE, { force: true });
+  const fd = fs.openSync(TOKEN_FILE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
+  fs.writeSync(fd, TOKEN + '\n'); fs.closeSync(fd);
+}
+fs.chmodSync(TOKEN_FILE, 0o600);
+const tokenOk = (req) => {
+  const got = Buffer.from(String(req.headers['x-ahd-token'] || '')), want = Buffer.from(TOKEN);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+};
+
+/* ---------- Files under the data folder ----------
+   Names are cleaned by safeName, but a name can still be a symbolic link that somebody placed in the folder. These
+   helpers refuse links and hard-linked files, both for the sub-folder and for the file, and open the file without
+   following links. (Between the check and the open a folder could be swapped by another process of the same user; the
+   final component is protected by O_NOFOLLOW where the platform has it.) */
+async function safeDir(base, name, create) {
+  await fsp.mkdir(base, { recursive: true });
+  const dir = path.join(await fsp.realpath(base), name);
+  if (create) await fsp.mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+  const st = await fsp.lstat(dir).catch(() => null);
+  if (!st) return null;
+  if (st.isSymbolicLink() || !st.isDirectory() || (await fsp.realpath(dir)) !== dir) throw new Refused(400, 'links are not allowed here');
+  return dir;
+}
+async function safeRead(dir, name, limit = 200 * 1024 * 1024) {
+  const file = path.join(dir, name);
+  const ls = await fsp.lstat(file).catch(() => null);
+  if (!ls) return null;
+  if (ls.isSymbolicLink() || !ls.isFile() || ls.nlink > 1) throw new Refused(400, 'links are not allowed here');
+  const fh = await fsp.open(file, fs.constants.O_RDONLY | NOFOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.nlink > 1 || st.size > limit) throw new Refused(400, 'invalid file');
+    return await fh.readFile();
+  } finally { await fh.close(); }
+}
+async function safeWrite(dir, name, data) {
+  const file = path.join(dir, name);
+  const ls = await fsp.lstat(file).catch(() => null);
+  if (ls && (ls.isSymbolicLink() || !ls.isFile() || ls.nlink > 1)) throw new Refused(400, 'links are not allowed here');
+  const fh = await fsp.open(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | NOFOLLOW, 0o600);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.nlink > 1) throw new Refused(400, 'links are not allowed here');
+    await fh.truncate(0); await fh.writeFile(data);
+  } finally { await fh.close(); }
+  return file;
+}
+// The only files a project consists of, and the only page files that are written to the output folder.
+const PROJECT_FILE = /^(state\.json|(orig|out)-\d{3,5}\.(png|jpg))$/;
+const PAGE_FILE = /\.(jpg|jpeg|png|webp)$/i;
+const isJson = (b) => { try { const j = JSON.parse(b.toString('utf8')); return j !== null && typeof j === 'object'; } catch { return false; } };
+const LLM_MAX = 32 * 1024 * 1024; // largest provider answer that is passed on
+const loopback = (h) => h === 'localhost' || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h);
+
+// API keys live only in this file; they are never sent back to the browser.
 const DB_FILE = path.join(DATA, 'ahdcomic.db');
 const db = new DatabaseSync(DB_FILE);
 // Translation cache: if the same text is requested again with the same provider, the API is not called.
@@ -144,8 +217,12 @@ http.createServer(async (req, res) => {
 
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
+    if (p.startsWith('/api/')) {
+      res.setHeader('content-security-policy', API_CSP);
+      if (!tokenOk(req)) return send(res, 401, { error: 'not signed in' });
+    }
 
-    if (p === '/api/info') return send(res, 200, { public: false, mac: process.platform === 'darwin', user: null });
+    if (p === '/api/info') return send(res, 200, { mac: process.platform === 'darwin' });
 
     if (p === '/api/list') {
       const dir = path.resolve(expand(url.searchParams.get('dir') || ''));
@@ -175,16 +252,19 @@ http.createServer(async (req, res) => {
       return send(res, 200, data, MIME[ext]);
     }
     if (p === '/api/save' && req.method === 'POST') {
-      const dir = path.join(OUT, safeName(url.searchParams.get('project') || 'project'));
-      await fsp.mkdir(dir, { recursive: true });
-      const file = path.join(dir, safeName(url.searchParams.get('name') || 'page.jpg'));
-      await fsp.writeFile(file, await readBody(req));
-      return send(res, 200, { file, dir });
+      const name = safeName(url.searchParams.get('name') || 'page.jpg');
+      if (!PAGE_FILE.test(name)) return send(res, 400, { error: 'file name not allowed' });
+      const data = await readBody(req);
+      if (!looksLikeImage(data)) return send(res, 400, { error: 'not an image' });
+      const dir = await safeDir(OUT, safeName(url.searchParams.get('project') || 'project'), true);
+      return send(res, 200, { file: await safeWrite(dir, name, data), dir });
     }
     if (p === '/api/ocr' && req.method === 'POST') {
       // macOS built-in OCR: write the image to a temporary file and have the running helper read it.
-      const tmp = path.join(os.tmpdir(), `ahdcomic-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.png`);
-      await fsp.writeFile(tmp, await readBody(req));
+      const data = await readBody(req);
+      if (!looksLikeImage(data)) return send(res, 400, { error: 'not an image' });
+      const tmp = path.join(os.tmpdir(), `ahdcomic-${process.pid}-${crypto.randomBytes(12).toString('hex')}.png`);
+      await fsp.writeFile(tmp, data, { flag: 'wx', mode: 0o600 }); // 'wx': fails if the name already exists (no link can be followed)
       const lines = await ocr(tmp).finally(() => fsp.unlink(tmp).catch(() => {}));
       if (lines.error) return send(res, 500, lines);
       return send(res, 200, lines);
@@ -193,39 +273,53 @@ http.createServer(async (req, res) => {
     if (p === '/api/projects') {
       const list = [];
       for (const e of await fsp.readdir(PROJ, { withFileTypes: true }).catch(() => [])) {
-        if (!e.isDirectory()) continue;
-        const st = await fsp.stat(path.join(PROJ, e.name, 'state.json')).catch(() => null);
-        if (st) list.push({ name: e.name, mtime: st.mtimeMs });
+        if (!e.isDirectory()) continue; // a linked folder is not a directory entry and is not listed
+        const st = await fsp.lstat(path.join(PROJ, e.name, 'state.json')).catch(() => null);
+        if (st && st.isFile()) list.push({ name: e.name, mtime: st.mtimeMs });
       }
       return send(res, 200, list.sort((a, b) => b.mtime - a.mtime));
     }
     if (p === '/api/project/put' && req.method === 'POST') {
-      const dir = path.join(PROJ, safeName(url.searchParams.get('project') || 'project'));
-      await fsp.mkdir(dir, { recursive: true });
-      await fsp.writeFile(path.join(dir, safeName(url.searchParams.get('name') || 'file')), await readBody(req));
+      const name = String(url.searchParams.get('name') || '');
+      if (!PROJECT_FILE.test(name)) return send(res, 400, { error: 'file name not allowed' });
+      const data = await readBody(req);
+      if (name === 'state.json' ? !isJson(data) : !looksLikeImage(data)) return send(res, 400, { error: 'invalid file' });
+      const dir = await safeDir(PROJ, safeName(url.searchParams.get('project') || 'project'), true);
+      await safeWrite(dir, name, data);
       return send(res, 200, { ok: true });
     }
     if (p === '/api/project/get') {
-      const file = path.join(PROJ, safeName(url.searchParams.get('project') || ''), safeName(url.searchParams.get('name') || ''));
-      if (!fs.existsSync(file)) return send(res, 404, { error: 'not found' });
-      return send(res, 200, await fsp.readFile(file), MIME[path.extname(file)] || 'application/octet-stream');
+      const name = String(url.searchParams.get('name') || '');
+      if (!PROJECT_FILE.test(name)) return send(res, 400, { error: 'file name not allowed' });
+      const dir = await safeDir(PROJ, safeName(url.searchParams.get('project') || ''), false);
+      const data = dir && await safeRead(dir, name);
+      if (!data) return send(res, 404, { error: 'not found' });
+      // The type comes from the fixed list of names above, never from the content.
+      return send(res, 200, data, name === 'state.json' ? MIME['.json'] : MIME[path.extname(name)]);
     }
     if (p === '/api/project/delete' && req.method === 'POST') {
       const name = safeName(url.searchParams.get('project') || '');
       if (!name) return send(res, 400, { error: 'name missing' });
-      await fsp.rm(path.join(PROJ, name), { recursive: true, force: true });
+      await fsp.mkdir(PROJ, { recursive: true });
+      const target = path.join(await fsp.realpath(PROJ), name), st = await fsp.lstat(target).catch(() => null);
+      if (st && st.isSymbolicLink()) await fsp.unlink(target); // remove the link itself, never what it points at
+      else if (st) await fsp.rm(target, { recursive: true, force: true });
       return send(res, 200, { ok: true });
     }
     // --- CBZ: gathers the pages in output/<project>/ into a single file (uncompressed zip) ---
     if (p === '/api/cbz' && req.method === 'POST') {
       const name = safeName(url.searchParams.get('project') || 'project');
-      const dir = path.join(OUT, name);
-      const files = (await fsp.readdir(dir).catch(() => [])).filter((f) => IMG.has(path.extname(f).toLowerCase())).sort();
-      if (!files.length) return send(res, 400, { error: 'write the pages with Save first' });
+      const dir = await safeDir(OUT, name, false);
+      const pagesIn = [];
+      for (const f of dir ? (await fsp.readdir(dir)).filter((x) => PAGE_FILE.test(x)).sort() : []) {
+        const data = await safeRead(dir, f).catch(() => null); // links and non-files are left out
+        if (data && looksLikeImage(data)) pagesIn.push([f, data]);
+      }
+      if (!pagesIn.length) return send(res, 400, { error: 'write the pages with Save first' });
       const parts = [], central = [];
       let offset = 0;
-      for (const f of files) {
-        const data = await fsp.readFile(path.join(dir, f)), nameBuf = Buffer.from(f), crc = zlib.crc32(data);
+      for (const [f, data] of pagesIn) {
+        const nameBuf = Buffer.from(f), crc = zlib.crc32(data);
         const head = Buffer.alloc(30);
         head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(0x0800, 6); head.writeUInt16LE(0, 8);
         head.writeUInt32LE(0x00210000, 10); head.writeUInt32LE(crc, 14); head.writeUInt32LE(data.length, 18); head.writeUInt32LE(data.length, 22);
@@ -238,11 +332,10 @@ http.createServer(async (req, res) => {
         offset += 30 + nameBuf.length + data.length;
       }
       const cenBuf = Buffer.concat(central), end = Buffer.alloc(22);
-      end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+      end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(pagesIn.length, 8); end.writeUInt16LE(pagesIn.length, 10);
       end.writeUInt32LE(cenBuf.length, 12); end.writeUInt32LE(offset, 16);
-      const file = path.join(OUT, name + '.cbz');
-      await fsp.writeFile(file, Buffer.concat([...parts, cenBuf, end]));
-      return send(res, 200, { file, pages: files.length });
+      const file = await safeWrite(await fsp.realpath(OUT), name + '.cbz', Buffer.concat([...parts, cenBuf, end]));
+      return send(res, 200, { file, pages: pagesIn.length });
     }
     if (p === '/api/cache/get' && req.method === 'POST') {
       const { provider, lang, texts } = JSON.parse(await readBody(req, 5e6));
@@ -277,6 +370,9 @@ http.createServer(async (req, res) => {
       // The address is one the user saved a key for; the key is sent only to that address.
       let target; try { target = new URL(base + p.slice('/api/llm'.length)); } catch { target = null; }
       if (!target || !/^https?:$/.test(target.protocol) || target.username || target.password) return send(res, 400, { error: 'API address missing' });
+      // The key and the text travel unencrypted over plain http. That is accepted only for a model server on this
+      // computer; AHD_ALLOW_HTTP=1 lifts the restriction for people who run one elsewhere on a network they trust.
+      if (target.protocol === 'http:' && !loopback(target.hostname) && process.env.AHD_ALLOW_HTTP !== '1') return send(res, 400, { error: 'Unencrypted http addresses are only allowed on this computer (localhost)' });
       const headers = { 'content-type': 'application/json', authorization: (deepl ? 'DeepL-Auth-Key ' : 'Bearer ') + key };
       const r = await fetch(target, {
         method: req.method, headers, redirect: 'error', // a redirect could carry the Authorization header elsewhere
@@ -285,29 +381,40 @@ http.createServer(async (req, res) => {
       });
       // The answer is data for the page's own code; it is never served as a document type the browser could render.
       const ct = String(r.headers.get('content-type') || '');
-      return send(res, r.status, Buffer.from(await r.arrayBuffer()), /^(application\/json|text\/event-stream)\b/i.test(ct) ? ct : 'text/plain; charset=utf-8');
+      // The answer is read with an upper bound; a provider cannot make the server buffer an endless stream.
+      const chunks = []; let size = 0;
+      if (r.body) for await (const c of r.body) { size += c.length; if (size > LLM_MAX) { await r.body.cancel().catch(() => {}); return send(res, 502, { error: 'The answer of the provider is too large' }); } chunks.push(c); }
+      return send(res, r.status, Buffer.concat(chunks), /^(application\/json|text\/event-stream)\b/i.test(ct) ? ct : 'text/plain; charset=utf-8');
     }
 
+    // Static files: the application's own page, the models and onnxruntime-web. The real location of the file (after
+    // resolving links) must lie inside the real location of its folder; the folder itself may be a link the user made.
+    const serve = async (base, rel, cache) => {
+      const f = path.join(base, path.normalize(rel));
+      if (rel.includes('\0') || !inside(base, f)) return false;
+      const [realBase, real] = await Promise.all([fsp.realpath(base), fsp.realpath(f)]).catch(() => [null, null]);
+      if (!real || !inside(realBase, real)) return false;
+      const st = await fsp.stat(real); if (!st.isFile()) return false;
+      const type = MIME[path.extname(real)] || 'application/octet-stream';
+      const headers = { 'content-type': type, 'content-length': st.size, 'cache-control': cache, ...ISOLATE };
+      if (type.startsWith('text/html')) headers['content-security-policy'] = CSP;
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') res.end(); else fs.createReadStream(real).pipe(res);
+      return true;
+    };
     for (const [prefix, dir] of Object.entries(MOUNTS)) {
       if (!p.startsWith(prefix)) continue;
       let rel; try { rel = decodeURIComponent(p.slice(prefix.length)); } catch { return send(res, 400, 'bad request', 'text/plain; charset=utf-8'); }
-      const f = path.join(dir, path.normalize(rel));
-      if (rel.includes('\0') || !inside(dir, f) || !fs.existsSync(f) || !fs.statSync(f).isFile()) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
-      res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'content-length': fs.statSync(f).size, 'cache-control': 'max-age=86400', ...ISOLATE });
-      return fs.createReadStream(f).pipe(res);
+      if (!(await serve(dir, rel, 'max-age=86400'))) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
+      return;
     }
     let rel; try { rel = decodeURIComponent(p === '/' ? '/index.html' : p); } catch { return send(res, 400, 'bad request', 'text/plain; charset=utf-8'); }
-    const file = path.join(ROOT, path.normalize(rel));
-    if (rel.includes('\0') || !inside(ROOT, file)) return send(res, 403, 'forbidden', 'text/plain; charset=utf-8');
-    fs.readFile(file, (err, data) => {
-      if (err) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
-      const type = MIME[path.extname(file)] || 'application/octet-stream';
-      if (type.startsWith('text/html')) res.setHeader('content-security-policy', CSP);
-      send(res, 200, data, type);
-    });
+    if (!(await serve(ROOT, rel, 'no-store'))) return send(res, 404, 'not found', 'text/plain; charset=utf-8');
   } catch (e) {
-    send(res, 500, { error: e.message });
+    if (res.headersSent) return res.destroy();
+    send(res, e instanceof Refused ? e.status : 500, { error: e.message });
   }
 }).listen(PORT, '127.0.0.1', () => {
-  console.log(`AhdComic: http://localhost:${PORT}`);
+  // The address carries the session token in its fragment; open this one the first time (see the comment at TOKEN_FILE).
+  console.log(`AhdComic: http://localhost:${PORT}/#token=${TOKEN}`);
 });

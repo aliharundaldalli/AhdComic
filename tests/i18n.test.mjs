@@ -26,12 +26,12 @@ const holes = (s) => [...new Set(s.match(/\{\d+\}/g) || [])].sort().join();
 
 test('every t() string in the client code has a Turkish translation', () => {
   const dict = dictionary(); const missing = [];
-  for (const f of ['public/app.js', 'public/local.js']) for (const k of calls(read(f))) if (!Object.hasOwn(dict, k)) missing.push(`${f}: ${k}`);
+  for (const f of ['public/app.js', 'public/local.js', 'public/auth.js']) for (const k of calls(read(f))) if (!Object.hasOwn(dict, k)) missing.push(`${f}: ${k}`);
   assert.deepEqual(missing, []);
 });
 
 test('t() is never called with a template literal or a concatenation', () => {
-  for (const f of ['public/app.js', 'public/local.js']) {
+  for (const f of ['public/app.js', 'public/local.js', 'public/auth.js']) {
     const bad = read(f).match(/(?<![\w$.])t\(\s*`/g) || [];
     assert.equal(bad.length, 0, f);
   }
@@ -63,5 +63,5 @@ test('static markup: visible text and title/placeholder attributes have a Turkis
 });
 
 test('no local variable named t hides the translator where t() is called', () => {
-  for (const f of ['public/app.js', 'public/local.js']) assert.deepEqual(shadowedCalls(path.join(ROOT, f)), [], f);
+  for (const f of ['public/app.js', 'public/local.js', 'public/auth.js']) assert.deepEqual(shadowedCalls(path.join(ROOT, f)), [], f);
 });

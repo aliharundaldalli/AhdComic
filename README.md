@@ -73,7 +73,7 @@ npm run models
 
 The last command downloads the default models (PaddleOCR PP-OCRv5 and LaMa) from their publishers' repositories into
 `models/`. Every file is pinned to an exact revision and verified against a SHA-256 digest; a file that does not match
-is not kept. This repository contains no model files.
+is not kept. The app checks the same digests again each time it loads a model. This repository contains no model files.
 
 Two more models are **optional** and are not downloaded by default because their license status is unclear
 (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
@@ -91,10 +91,14 @@ erased along the letter shapes instead of as a box.
 npm start
 ```
 
-Then open `http://localhost:4747` in your browser. On macOS, double-clicking `AhdComic.command` does the same.
+The terminal prints an address of the form `http://localhost:4747/#token=…`. Open **that** address the first time;
+afterwards `http://localhost:4747` works in the same browser. On macOS, double-clicking `AhdComic.command` starts the
+server and opens the right address for you.
 
-The server listens on `127.0.0.1` only and cannot be reached from another computer. This edition has no login,
-no accounts and no internet-facing mode.
+The part after `#token=` is a secret that links your browser to your running copy. The server listens on
+`127.0.0.1` only, so other computers cannot reach it, and the token keeps out other user accounts and programs on the
+same computer that do not know it. It is stored in `.session-token` (readable only by you); delete that file to get
+a new one. This edition has no login, no accounts and no internet-facing mode.
 
 ## Use
 
@@ -110,6 +114,7 @@ no accounts and no internet-facing mode.
 | What | Where |
 |---|---|
 | API keys, translation cache | `ahdcomic.db` in the application folder (SQLite, readable only by your user account; keys are never sent back to the browser) |
+| Session token | `.session-token` in the application folder (readable only by your user account) |
 | Saved projects | `projects/` |
 | *Save to folder* output | `output/` |
 
@@ -118,6 +123,10 @@ account's files can read them. Delete a key from the left panel (clear the field
 
 These files and folders are in `.gitignore`. To keep the data elsewhere: `AHD_DATA=/some/path npm start`; to change
 the port: `PORT=5000 npm start`.
+
+Provider addresses must use `https`. Plain `http` is accepted only for a model server on this computer
+(`localhost`, `127.0.0.1`), because the key and the text would otherwise travel unencrypted. If you run a model server
+elsewhere on a network you trust, start with `AHD_ALLOW_HTTP=1 npm start`.
 
 ## macOS built-in OCR (optional)
 

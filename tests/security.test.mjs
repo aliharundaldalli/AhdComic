@@ -11,18 +11,21 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-test-'));
+const DATA = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-test-'))); // real path: the server reports resolved locations
 const SIBLING = path.join(ROOT, 'models-sibling-test');
-let proc, PORT;
+let proc, PORT, TOKEN = '';
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'); // a 1×1 image
 
 const freePort = () => new Promise((ok) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
 // Raw request: the path is sent exactly as given (no client-side normalisation), headers are fully controlled.
 const raw = (pathname, { method = 'GET', headers = {}, body, host = '127.0.0.1', port } = {}) => new Promise((ok, bad) => {
-  const req = http.request({ host, port: port || PORT, path: pathname, method, headers: { host: `localhost:${PORT}`, ...headers } }, (res) => {
+  const req = http.request({ host, port: port || PORT, path: pathname, method, headers: clean({ host: `localhost:${PORT}`, 'x-ahd-token': TOKEN, ...headers }) }, (res) => {
     const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
   });
   req.on('error', bad); if (body !== undefined) req.write(body); req.end();
 });
+// A header set to null is left out (used to send a request without the session token).
+const clean = (h) => Object.fromEntries(Object.entries(h).filter(([, v]) => v !== null && v !== ''));
 const json = (r) => JSON.parse(r.body.toString('utf8'));
 const post = (pathname, obj, headers = {}) => raw(pathname, { method: 'POST', body: typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj), headers });
 
@@ -31,6 +34,7 @@ before(async () => {
   // Hostile environment on purpose: these variables must NOT be able to open the server to the network or enable a login mode.
   proc = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), AHD_DATA: DATA, AHD_BIND: '0.0.0.0', HOST: '0.0.0.0', AHD_HOST: 'evil.example', AHD_PASSWORD: 'x' }, stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((ok, bad) => { proc.stdout.on('data', (d) => { if (String(d).includes('http://')) ok(); }); proc.on('exit', (c) => bad(new Error('server exited ' + c))); setTimeout(() => bad(new Error('server did not start')), 15000); });
+  try { TOKEN = fs.readFileSync(path.join(DATA, '.session-token'), 'utf8').trim(); } catch { TOKEN = ''; } // the secret only the user who started the server can read
   fs.mkdirSync(SIBLING, { recursive: true }); fs.writeFileSync(path.join(SIBLING, 'secret.txt'), 'SIBLING-SECRET');
 });
 after(() => { if (proc) proc.kill(); fs.rmSync(DATA, { recursive: true, force: true }); fs.rmSync(SIBLING, { recursive: true, force: true }); });
@@ -42,7 +46,7 @@ test('listens on 127.0.0.1 only, regardless of environment variables', async () 
     const reached = await new Promise((ok) => { const s = net.connect({ host: a, port: PORT, timeout: 1500 }); s.on('connect', () => { s.destroy(); ok(true); }); s.on('error', () => ok(false)); s.on('timeout', () => { s.destroy(); ok(false); }); });
     assert.equal(reached, false, `must not accept connections on ${a}`);
   }
-  assert.deepEqual(json(await raw('/api/info')), { public: false, mac: process.platform === 'darwin', user: null });
+  assert.deepEqual(json(await raw('/api/info')), { mac: process.platform === 'darwin' });
 });
 
 test('rejects foreign Host headers (DNS rebinding)', async () => {
@@ -143,11 +147,12 @@ test('malformed and oversized bodies are rejected without crashing', async () =>
 test('saved files stay inside the data folder', async () => {
   const names = ['../../escape', '..', '/etc/passwd', 'a/../../b', '.hidden', 'C:\\x', 'ok name'];
   for (const n of names) {
-    const r = await post(`/api/save?project=${encodeURIComponent(n)}&name=${encodeURIComponent(n + '.jpg')}`, Buffer.from('x'));
-    assert.equal(r.status, 200, n); const out = json(r);
-    assert.ok(path.resolve(out.file).startsWith(path.join(DATA, 'output') + path.sep), n + ' -> ' + out.file);
-    const pr = await post(`/api/project/put?project=${encodeURIComponent(n)}&name=${encodeURIComponent(n)}`, Buffer.from('{}'));
+    const r = await post(`/api/save?project=${encodeURIComponent(n)}&name=${encodeURIComponent(n + '.jpg')}`, PNG);
+    assert.ok(r.status === 200 || r.status === 400, n + ' -> ' + r.status); // a name that is nothing but dots is refused
+    if (r.status === 200) { const out = json(r); assert.ok(path.resolve(out.file).startsWith(path.join(DATA, 'output') + path.sep), n + ' -> ' + out.file); }
+    const pr = await post(`/api/project/put?project=${encodeURIComponent(n)}&name=state.json`, Buffer.from('{}'));
     assert.equal(pr.status, 200, n);
+    assert.equal((await post(`/api/project/put?project=ok&name=${encodeURIComponent(n)}`, Buffer.from('{}'))).status, 400, 'file name ' + n);
   }
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
   for (const f of walk(DATA)) assert.ok(f.startsWith(DATA + path.sep), f);
@@ -224,7 +229,7 @@ test('translation proxy: the key goes only to the saved address, redirects are r
 });
 
 test('client code: no dynamic code execution, no third-party hosts', async () => {
-  const files = ['public/app.js', 'public/local.js', 'public/i18n.js', 'public/index.html'];
+  const files = ['public/app.js', 'public/local.js', 'public/i18n.js', 'public/auth.js', 'public/index.html'];
   const allowed = [/^https:\/\/api\.openai\.com\//, /^https:\/\/api\.anthropic\.com\//, /^https:\/\/generativelanguage\.googleapis\.com\//, /^https:\/\/api\.deepseek\.com/, /^https:\/\/open\.bigmodel\.cn\//, /^http:\/\/www\.w3\.org\//];
   for (const f of files) {
     const s = fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -240,8 +245,184 @@ test('starts with a data folder that does not exist yet (AHD_DATA)', async () =>
   const p2 = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, PORT: String(port), AHD_DATA: dir }, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     await new Promise((ok, bad) => { p2.stdout.on('data', (d) => { if (String(d).includes('http://')) ok(); }); p2.on('exit', (c) => bad(new Error('server exited ' + c))); setTimeout(() => bad(new Error('server did not start')), 15000); });
-    assert.equal((await raw('/api/info', { port, headers: { host: `localhost:${port}` } })).status, 200);
+    const token2 = fs.readFileSync(path.join(dir, '.session-token'), 'utf8').trim();
+    assert.notEqual(token2, TOKEN, 'every data folder has its own token');
+    assert.equal((await raw('/api/info', { port, headers: { host: `localhost:${port}`, 'x-ahd-token': token2 } })).status, 200);
+    assert.equal((await raw('/api/info', { port, headers: { host: `localhost:${port}` } })).status, 401, 'the token of another instance is not accepted');
     assert.ok(fs.existsSync(path.join(dir, 'ahdcomic.db')));
     if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'ahdcomic.db')).mode & 0o777, 0o600);
   } finally { p2.kill(); }
+});
+
+/* ---------- Findings of the independent review (AHD-01, AHD-02, AHD-03) ---------- */
+
+test('AHD-01: the API needs the session token; another local user or process without it gets nothing', async () => {
+  const noToken = { 'x-ahd-token': null };
+  assert.ok(TOKEN.length >= 40, 'the server must create a session token file');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(DATA, '.session-token')).mode & 0o777, 0o600, 'token file must be owner-only');
+  // What a different operating-system user can do: connect to the port, but without the secret.
+  const seen = []; const upstream = http.createServer((req, res) => { seen.push(req.headers.authorization || ''); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
+  await new Promise((ok) => upstream.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${upstream.address().port}/v1`;
+  try {
+    await post('/api/key', { id: base, key: 'sk-test-OTHER-USER-000000' });
+    for (const p of ['/api/keys', '/api/info', '/api/projects', '/api/list?dir=%2F', '/api/file?path=%2Fetc%2Fhosts.png']) assert.equal((await raw(p, { headers: noToken })).status, 401, p);
+    assert.equal((await post('/api/llm/chat/completions', {}, { 'x-base-url': base, ...noToken })).status, 401, 'proxy without token');
+    assert.equal(seen.length, 0, 'the saved key must not be used on behalf of a caller without the token');
+    assert.equal((await post('/api/key', { id: 'x', key: 'k' }, noToken)).status, 401);
+    for (const bad of ['wrong', TOKEN.slice(0, -1), TOKEN + 'x', TOKEN.toUpperCase() === TOKEN ? TOKEN.toLowerCase() : TOKEN.toUpperCase()]) assert.equal((await raw('/api/keys', { headers: { 'x-ahd-token': bad } })).status, 401, 'wrong token');
+    // The token is not accepted from places a cross-site page could set, and is never handed out.
+    assert.equal((await raw('/api/keys?token=' + TOKEN, { headers: noToken })).status, 401, 'token in the URL');
+    assert.equal((await raw('/api/keys', { headers: { ...noToken, cookie: 'x-ahd-token=' + TOKEN } })).status, 401, 'token in a cookie');
+    for (const p of ['/', '/app.js', '/auth.js', '/api/info']) assert.ok(!(await raw(p, { headers: noToken })).body.includes(TOKEN), p + ' must not reveal the token');
+    // With the token everything works, and the page itself (no secrets in it) still loads without it.
+    assert.equal((await raw('/api/keys')).status, 200);
+    assert.equal((await post('/api/llm/chat/completions', {}, { 'x-base-url': base })).status, 200);
+    assert.equal(seen.length, 1);
+    assert.equal((await raw('/', { headers: noToken })).status, 200);
+  } finally { await post('/api/key', { id: base, key: '' }); upstream.close(); }
+});
+
+test('AHD-02: symbolic links cannot take project, output or static files outside their folders', { skip: process.platform === 'win32' }, async () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-outside-'));
+  const sentinel = path.join(outside, 'sentinel.json'); fs.writeFileSync(sentinel, '{"SENTINEL":"outside the data folder"}');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const sentinelPng = path.join(outside, 'sentinel.png'); fs.writeFileSync(sentinelPng, png);
+  try {
+    // 1) a link inside a project folder, named like a legitimate project file
+    assert.equal((await post('/api/project/put?project=linkproj&name=state.json', '{"ok":1}')).status, 200);
+    const proj = path.join(DATA, 'projects', 'linkproj');
+    fs.rmSync(path.join(proj, 'state.json')); fs.symlinkSync(sentinel, path.join(proj, 'state.json'));
+    fs.symlinkSync(sentinelPng, path.join(proj, 'orig-001.png'));
+    const read = await raw('/api/project/get?project=linkproj&name=state.json');
+    assert.ok(read.status !== 200 && !read.body.includes('SENTINEL'), 'read through a link: ' + read.status);
+    assert.notEqual((await raw('/api/project/get?project=linkproj&name=orig-001.png')).status, 200, 'image read through a link');
+    const write = await post('/api/project/put?project=linkproj&name=state.json', '{"OVERWRITTEN":true}');
+    assert.notEqual(write.status, 200, 'write through a link');
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), '{"SENTINEL":"outside the data folder"}', 'the outside file was overwritten');
+    assert.notEqual((await post('/api/project/put?project=linkproj&name=orig-001.png', png)).status, 200);
+    assert.ok(fs.readFileSync(sentinelPng).equals(png));
+    // 2) the project folder itself is a link to an outside folder
+    fs.symlinkSync(outside, path.join(DATA, 'projects', 'dirlink'));
+    assert.notEqual((await raw('/api/project/get?project=dirlink&name=sentinel.json')).status, 200);
+    assert.notEqual((await post('/api/project/put?project=dirlink&name=state.json', '{"x":1}')).status, 200);
+    assert.ok(!fs.existsSync(path.join(outside, 'state.json')), 'file created outside through a linked folder');
+    assert.ok(!json(await raw('/api/projects')).some((x) => x.name === 'dirlink'), 'a linked folder is not listed as a project');
+    await post('/api/project/delete?project=dirlink', '');
+    assert.ok(fs.existsSync(sentinel), 'deleting a linked project must not delete the target');
+    // 3) output folder: save and CBZ
+    assert.equal((await post('/api/save?project=linkout&name=001.png', png)).status, 200);
+    const out = path.join(DATA, 'output', 'linkout');
+    fs.symlinkSync(sentinelPng, path.join(out, '002.png'));
+    assert.notEqual((await post('/api/save?project=linkout&name=002.png', Buffer.concat([png, Buffer.from('CHANGED')]))).status, 200);
+    assert.ok(fs.readFileSync(sentinelPng).equals(png), 'saved through a link');
+    const cbz = await post('/api/cbz?project=linkout', '');
+    if (cbz.status === 200) assert.equal(json(cbz).pages, 1, 'a linked page must not be packed into the CBZ');
+    fs.symlinkSync(outside, path.join(DATA, 'output', 'outdirlink'));
+    assert.notEqual((await post('/api/save?project=outdirlink&name=001.png', png)).status, 200);
+    assert.ok(!fs.existsSync(path.join(outside, '001.png')));
+    fs.rmSync(path.join(DATA, 'output', 'linkout.cbz'), { force: true }); fs.symlinkSync(sentinelPng, path.join(DATA, 'output', 'linkout.cbz'));
+    await post('/api/cbz?project=linkout', '');
+    assert.ok(fs.readFileSync(sentinelPng).equals(png), 'CBZ written through a link');
+    // 4) a link inside the static folder
+    const link = path.join(ROOT, 'public', '__link-test.json');
+    fs.rmSync(link, { force: true }); fs.symlinkSync(sentinel, link);
+    try { const st = await raw('/__link-test.json'); assert.ok(st.status !== 200 && !st.body.includes('SENTINEL'), 'static file through a link'); } finally { fs.rmSync(link, { force: true }); }
+  } finally { fs.rmSync(outside, { recursive: true, force: true }); }
+});
+
+test('AHD-03: project and output files are limited to the expected names and types; nothing is served as an active document', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const html = '<!doctype html><script>fetch("/api/keys")</script>';
+  for (const name of ['evil.html', 'evil.htm', 'x.svg', 'x.js', 'x.mjs', 'x.xml', 'x.xhtml', 'state.json.html', 'index.html', 'a.txt', 'state.JSON', '.htaccess', 'file']) {
+    assert.equal((await post(`/api/project/put?project=types&name=${encodeURIComponent(name)}`, html)).status, 400, 'put ' + name);
+    const g = await raw(`/api/project/get?project=types&name=${encodeURIComponent(name)}`);
+    assert.ok(g.status === 400 || g.status === 404, 'get ' + name + ' -> ' + g.status);
+  }
+  // expected names, wrong content
+  assert.equal((await post('/api/project/put?project=types&name=state.json', html)).status, 400, 'state.json must be JSON');
+  assert.equal((await post('/api/project/put?project=types&name=orig-001.png', html)).status, 400, 'page must be an image');
+  assert.equal((await post('/api/project/put?project=types&name=out-001.jpg', '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>')).status, 400);
+  // expected names, right content
+  assert.equal((await post('/api/project/put?project=types&name=state.json', '{"pages":[]}')).status, 200);
+  assert.equal((await post('/api/project/put?project=types&name=orig-001.png', png)).status, 200);
+  for (const [name, type] of [['state.json', 'application/json'], ['orig-001.png', 'image/png']]) {
+    const g = await raw(`/api/project/get?project=types&name=${name}`);
+    assert.equal(g.status, 200); assert.ok(g.headers['content-type'].startsWith(type), name);
+    assert.equal(g.headers['x-content-type-options'], 'nosniff');
+    assert.match(g.headers['content-security-policy'] || '', /default-src 'none'/); assert.match(g.headers['content-security-policy'], /sandbox/);
+  }
+  // output folder: images only
+  for (const name of ['evil.html', 'x.svg', 'page.txt']) assert.equal((await post(`/api/save?project=types&name=${name}`, html)).status, 400, 'save ' + name);
+  assert.equal((await post('/api/save?project=types&name=001.png', html)).status, 400, 'saved page must be an image');
+  // every API answer carries the restrictive policy; no API answer is ever text/html
+  for (const p of ['/api/info', '/api/keys', '/api/projects', '/api/nope']) {
+    const r = await raw(p); assert.ok(!String(r.headers['content-type']).includes('html'), p);
+    assert.match(r.headers['content-security-policy'] || '', /default-src 'none'/, p);
+  }
+  await post('/api/project/delete?project=types', '');
+});
+
+/* ---------- Further hardening after the independent review ---------- */
+
+test('translation proxy: plain http only to this computer; oversized answers are cut off', async () => {
+  // http to another machine: refused before any connection, the key is not sent
+  for (const base of ['http://192.168.1.10:1234/v1', 'http://10.0.0.5/v1', 'http://example.test/v1', 'http://169.254.169.254', 'http://[fd00::1]/v1', 'http://127.0.0.1.example.test/v1', 'http://localhost.example.test/v1']) {
+    await post('/api/key', { id: base, key: 'sk-test-HTTP-000000000000' });
+    const r = await post('/api/llm/chat/completions', {}, { 'x-base-url': base });
+    assert.equal(r.status, 400, base); assert.match(json(r).error, /Unencrypted http/);
+    await post('/api/key', { id: base, key: '' });
+  }
+  // an endless answer from a local provider
+  let sent = 0;
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const chunk = Buffer.alloc(1024 * 1024, 0x20);
+    const pump = () => { while (sent < 80 && res.write(chunk)) sent++; if (sent < 80 && !res.destroyed) res.once('drain', pump); else res.end(); };
+    res.on('error', () => {}); pump();
+  });
+  await new Promise((ok) => upstream.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${upstream.address().port}/v1`;
+  try {
+    await post('/api/key', { id: base, key: 'k' });
+    const r = await post('/api/llm/chat/completions', {}, { 'x-base-url': base });
+    assert.equal(r.status, 502); assert.ok(r.body.length < 1024, 'the oversized answer must not be passed on');
+    assert.equal((await raw('/api/info')).status, 200, 'server still alive');
+  } finally { await post('/api/key', { id: base, key: '' }); upstream.closeAllConnections(); upstream.close(); }
+});
+
+test('model pins: one list for the download script and the app; the verify command fails on missing required files', async () => {
+  const pins = JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'models.json'), 'utf8')).groups;
+  for (const [g, def] of Object.entries(pins)) for (const repo of def.repos) {
+    assert.match(repo.rev, /^[0-9a-f]{40}$/, `${g}: revision must be a full commit id`);
+    for (const [target, file, bytes, sha] of repo.files) { assert.match(sha, /^[0-9a-f]{64}$/, target); assert.ok(Number.isInteger(bytes) && bytes >= 0 && file && !target.includes('..'), target); }
+  }
+  assert.deepEqual(Object.keys(pins).filter((g) => !pins[g].optional).sort(), ['lama', 'paddle'], 'only the default set is downloaded without being asked for');
+  const script = fs.readFileSync(path.join(ROOT, 'tools', 'download-models.mjs'), 'utf8');
+  assert.ok(!/resolve\/main\//.test(script) && script.includes('/resolve/${rev}/'), 'downloads use the pinned revision');
+  assert.ok(!/[0-9a-f]{64}/.test(script), 'no second copy of the digests in the script');
+  // --verify in a copy of the tree with no models installed: must fail, and must not touch the network
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-verify-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'tools')); fs.mkdirSync(path.join(tmp, 'public'));
+    fs.copyFileSync(path.join(ROOT, 'tools', 'download-models.mjs'), path.join(tmp, 'tools', 'download-models.mjs'));
+    fs.copyFileSync(path.join(ROOT, 'public', 'models.json'), path.join(tmp, 'public', 'models.json'));
+    const run = (args) => new Promise((ok) => { const c = spawn(process.execPath, ['tools/download-models.mjs', ...args], { cwd: tmp, env: { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:1', NODE_USE_ENV_PROXY: '1' } }); let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; }); c.on('exit', (code) => ok({ code, out })); });
+    const missing = await run(['--verify']);
+    assert.equal(missing.code, 1, missing.out); assert.match(missing.out, /MISSING/);
+    assert.ok(!fs.existsSync(path.join(tmp, 'models')), '--verify must not download or create anything');
+    // a present file with the wrong content is reported as a mismatch
+    fs.mkdirSync(path.join(tmp, 'models', 'lama'), { recursive: true }); fs.writeFileSync(path.join(tmp, 'models', 'lama', 'lama-manga.onnx'), 'not the model');
+    const wrong = await run(['--verify', 'lama']);
+    assert.equal(wrong.code, 1); assert.match(wrong.out, /MISMATCH/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('client code: no test hooks and no leftover server-mode code', () => {
+  for (const f of ['public/app.js', 'public/local.js', 'public/auth.js', 'public/i18n.js', 'public/index.html']) {
+    const s = fs.readFileSync(path.join(ROOT, f), 'utf8');
+    for (const word of ['AHD_MOCK', 'AHD_CHAT_MOCK', 'AHD_NO_', 'AHD_PADDLE', 'publicMode', 'indexedDB', 'info.public']) assert.ok(!s.includes(word), `${f}: ${word}`);
+  }
+  const local = fs.readFileSync(path.join(ROOT, 'public/local.js'), 'utf8');
+  assert.ok(local.includes("crypto.subtle.digest('SHA-256'") && local.includes('/models.json'), 'models are verified when they are loaded');
 });

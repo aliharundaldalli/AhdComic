@@ -275,3 +275,88 @@ This check found a bug: with `AHD_DATA` pointing at a folder that did not exist 
 "unable to open database file" (finding F9). It was fixed and a 23rd test was added; section 1 shows the run after
 the fix. The clean-install run above (22 tests) was made on the commit before that fix; the fix changed
 `server.js`, one test and the audit documents only.
+
+## 8. Round 2 — after the independent pre-review (A and M)
+
+### The three findings reproduced on the reviewed commit (`9740c7b`), before any fix
+
+The regression tests were written first and run against the unchanged server:
+
+```text
+✖ AHD-01: the API needs the session token; another local user or process without it gets nothing
+✖ AHD-02: symbolic links cannot take project, output or static files outside their folders
+✖ AHD-03: project and output files are limited to the expected names and types; nothing is served as an active document
+ℹ tests 26
+ℹ pass 23
+ℹ fail 3
+  AssertionError [ERR_ASSERTION]: the server must create a session token file
+  AssertionError [ERR_ASSERTION]: read through a link: 200
+  AssertionError [ERR_ASSERTION]: put evil.html
+```
+
+AHD-01 was reproduced as "a local process that knows no secret" (no second operating-system account was available
+on the test machine; the reviewer's own test used one). Before the fix there was no secret at all, so every request
+in the earlier test suite, none of which carried one, was answered.
+
+### After the fixes
+
+```bash
+npm test
+```
+
+```text
+> ahdcomic@1.0.0 test
+> node --test "tests/*.test.mjs"
+✔ every t() string in the client code has a Turkish translation
+✔ t() is never called with a template literal or a concatenation
+✔ placeholders are the same in the English key and the Turkish value
+✔ server error messages have a Turkish translation
+✔ static markup: visible text and title/placeholder attributes have a Turkish translation
+✔ no local variable named t hides the translator where t() is called
+✔ listens on 127.0.0.1 only, regardless of environment variables
+✔ rejects foreign Host headers (DNS rebinding)
+✔ rejects cross-site requests (Origin and Sec-Fetch-Site)
+✔ only GET, HEAD and POST are accepted
+✔ security headers and CSP
+✔ path traversal is blocked for static files and mounts
+✔ removed features are gone from the server
+✔ API keys: stored with owner-only permissions, never returned, never echoed
+✔ SQL injection strings are stored and compared as data
+✔ malformed and oversized bodies are rejected without crashing
+✔ saved files stay inside the data folder
+✔ image endpoint refuses non-image files; listing needs an existing folder
+✔ image endpoint checks the content, not only the name (links and renamed files)
+✔ translation proxy: no key, no call; only http(s) targets
+✔ translation proxy: the key goes only to the saved address, redirects are refused, answers are never served as HTML
+✔ client code: no dynamic code execution, no third-party hosts
+✔ starts with a data folder that does not exist yet (AHD_DATA)
+✔ AHD-01: the API needs the session token; another local user or process without it gets nothing
+✔ AHD-02: symbolic links cannot take project, output or static files outside their folders
+✔ AHD-03: project and output files are limited to the expected names and types; nothing is served as an active document
+✔ translation proxy: plain http only to this computer; oversized answers are cut off
+✔ model pins: one list for the download script and the app; the verify command fails on missing required files
+✔ client code: no test hooks and no leftover server-mode code
+ℹ tests 29
+ℹ suites 0
+ℹ pass 29
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15369.9835
+```
+
+### Browser checks (M)
+
+| Check | Result |
+|---|---|
+| Page opened without the token | page loads, banner "This browser is not linked to the running AhdComic…", `/api/keys` and `/api/info` answer 401 |
+| Address with `#token=…` opened | token stored, removed from the address bar, `/api/keys` answers 200, no banner |
+| Reading with verified models (pages 1, 3, 6) | 7/7, 5/5, 7/7 as before |
+| Model store | entries keyed `…/det.onnx?sha256=a4319856…` etc.; the old unverified store no longer exists |
+| A stored model replaced by 1000 zero bytes | detected on the next load, fetched again (8 042 023 bytes), page read correctly |
+| Project saved through the restricted endpoints | project listed, reopened state identical in round 1; in round 2 saved and deleted without error |
+
+Not re-run in round 2: the export/import, output-format and editing checks of section 5 (the code paths they use
+were not changed, apart from the removal of the test hooks). Not tested at all: a hostile vision-model answer against
+the real vision reader (no provider); `aiItems()` was reviewed in source.

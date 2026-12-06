@@ -8,6 +8,9 @@ ahdcomic.db
 ahdcomic.db-*
 *.db
 
+# Session token (a secret that links your browser to your running copy)
+.session-token
+
 # Working files: loaded pages, projects, outputs
 input/
 output/

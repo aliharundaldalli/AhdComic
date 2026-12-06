@@ -73,7 +73,7 @@ npm run models
 
 Son komut varsayılan modelleri (PaddleOCR PP-OCRv5 ve LaMa) kendi yayıncılarının depolarından `models/` klasörüne
 indirir. Her dosya belirli bir sürüme sabitlenmiştir ve SHA-256 özetiyle doğrulanır; uyuşmayan dosya tutulmaz.
-Bu depoda model dosyası yoktur.
+Uygulama bir modeli her yükleyişinde aynı özetleri yeniden denetler. Bu depoda model dosyası yoktur.
 
 İki model daha **isteğe bağlıdır** ve lisans durumları belirsiz olduğu için varsayılan olarak indirilmez
 (bkz. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
@@ -91,11 +91,14 @@ yazı kutu olarak değil harf biçimine göre silinir.
 npm start
 ```
 
-Sonra tarayıcıda `http://localhost:4747` adresini açın. macOS'ta `AhdComic.command` dosyasına çift tıklamak da aynı
-işi görür.
+Terminalde `http://localhost:4747/#token=…` biçiminde bir adres yazar. İlk seferde **o** adresi açın; sonrasında aynı
+tarayıcıda `http://localhost:4747` yeterlidir. macOS'ta `AhdComic.command` dosyasına çift tıklamak sunucuyu başlatır
+ve doğru adresi sizin için açar.
 
-Sunucu yalnızca `127.0.0.1` adresini dinler; başka bir bilgisayardan erişilemez. Bu sürümde giriş, hesap ya da
-internete açık çalışma kipi yoktur.
+`#token=` sonrasındaki bölüm, tarayıcınızı çalışan kopyanıza bağlayan bir gizli anahtardır. Sunucu yalnızca
+`127.0.0.1` adresini dinler; başka bilgisayarlar erişemez. Belirteç ise aynı bilgisayardaki, onu bilmeyen başka
+kullanıcı hesaplarını ve programları dışarıda tutar. `.session-token` dosyasında durur (yalnızca siz okuyabilirsiniz);
+yenisini almak için dosyayı silin. Bu sürümde giriş, hesap ya da internete açık çalışma kipi yoktur.
 
 ## Kullanım
 
@@ -111,6 +114,7 @@ internete açık çalışma kipi yoktur.
 | Ne | Nerede |
 |---|---|
 | API anahtarları, çeviri önbelleği | uygulama klasöründeki `ahdcomic.db` (SQLite; yalnızca kendi kullanıcı hesabınız okuyabilir; anahtarlar tarayıcıya geri gönderilmez) |
+| Oturum belirteci | uygulama klasöründeki `.session-token` (yalnızca kendi kullanıcı hesabınız okuyabilir) |
 | Kaydedilen projeler | `projects/` |
 | *Klasöre kaydet* çıktıları | `output/` |
 
@@ -120,6 +124,10 @@ dosyayı silerek kaldırabilirsiniz.
 
 Bu dosya ve klasörler `.gitignore` içindedir. Veriyi başka bir yerde tutmak için `AHD_DATA=/bir/yol npm start`,
 kapıyı değiştirmek için `PORT=5000 npm start`.
+
+Sağlayıcı adresleri `https` olmalıdır. Düz `http` yalnızca bu bilgisayardaki bir model sunucusu için kabul edilir
+(`localhost`, `127.0.0.1`); aksi hâlde anahtar ve metin şifresiz giderdi. Güvendiğiniz bir ağda başka bir makinede
+model sunucusu çalıştırıyorsanız `AHD_ALLOW_HTTP=1 npm start` ile başlatın.
 
 ## macOS yerleşik OCR (isteğe bağlı)
 

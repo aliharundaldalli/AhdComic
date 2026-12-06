@@ -7,6 +7,20 @@ const LocalReader = (() => {
 
   // Models are loaded the first time they are needed (in chapters with horizontal text the OCR model is never loaded).
   const sessions = {};
+  // '/models/<path>' -> pinned SHA-256, from models.json (the same file the download script uses).
+  let pinMap = null;
+  const pins = () => pinMap || (pinMap = fetch('/models.json', { cache: 'no-store' }).then((r) => r.json()).then((j) => {
+    const map = {};
+    for (const g of Object.values(j.groups)) for (const repo of g.repos) for (const [target, , , sha] of repo.files) map['/models/' + target] = sha;
+    return map;
+  }));
+  // Small text files (vocabulary) are verified the same way.
+  async function pinnedText(file) {
+    const want = (await pins())[file], buf = await (await fetch(file, { cache: 'no-store' })).arrayBuffer();
+    const got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    if (!want || got !== want) throw new Error(t('The {0} file does not match its pinned checksum. Run "npm run models" again.', file.split('/').pop()));
+    return new TextDecoder().decode(buf);
+  }
   async function session(name, file, onStatus = () => {}, label = '') {
     if (!sessions[name]) {
       sessions[name] = (async () => {
@@ -15,18 +29,26 @@ const LocalReader = (() => {
           ort.env.wasm.wasmPaths = '/ort/';
           ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
         }
-        // Models are downloaded once and written to the browser's persistent store (Cache Storage); on later launches they
-        // are loaded from there, not from the network. The ordinary HTTP cache does not reliably keep files this large.
-        const store = ('caches' in self) ? await caches.open('ahdcomic-models-v1').catch(() => null) : null;
+        // Every model file is checked against the SHA-256 pinned in models.json each time it is loaded, whether it
+        // comes from the server or from the browser's store. Models are kept in Cache Storage (the ordinary HTTP cache
+        // does not reliably keep files this large) under a key that includes the digest, so a changed pin is a miss.
+        const want = (await pins())[file];
+        if (!want) throw new Error(t('The {0} is not in the list of known model files (models.json)', label));
+        const digest = async (buf) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const store = ('caches' in self) ? await caches.open('ahdcomic-models-v2').catch(() => null) : null;
+        if ('caches' in self) caches.delete('ahdcomic-models-v1').catch(() => {}); // store of earlier versions (unverified)
+        const key = file + '?sha256=' + want;
         const mb = (n) => (n / 1048576).toFixed(0);
-        let bytes;
-        const hit = store && await store.match(file);
+        let bytes = null;
+        const hit = store && await store.match(key);
         if (hit) {
           onStatus(t('Loading the {0}…', label));
           bytes = new Uint8Array(await hit.arrayBuffer());
-        } else {
+          if (await digest(bytes) !== want) { await store.delete(key).catch(() => {}); bytes = null; } // damaged or tampered copy: fetch it again
+        }
+        if (!bytes) {
           onStatus(t('Downloading the {0}…', label));
-          const res = await fetch(file);
+          const res = await fetch(file, { cache: 'no-store' });
           if (!res.ok) throw new Error(t('Could not download the {0} ({1})', label, res.status));
           const total = Number(res.headers.get('content-length')) || 0;
           if (res.body && total) {
@@ -35,13 +57,15 @@ const LocalReader = (() => {
             for (const reader = res.body.getReader(); ;) {
               const { done, value } = await reader.read();
               if (done) break;
+              if (got + value.length > total) throw new Error(t('The {0} file does not match its pinned checksum. Run "npm run models" again.', label));
               bytes.set(value, got); got += value.length;
               onStatus(t('Downloading the {0} (first time only)… {1}/{2} MB', label, mb(got), mb(total)));
             }
           } else bytes = new Uint8Array(await res.arrayBuffer());
+          if (await digest(bytes) !== want) throw new Error(t('The {0} file does not match its pinned checksum. Run "npm run models" again.', label));
           if (store) {
             if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-            await store.put(file, new Response(bytes.slice(), { headers: { 'content-type': 'application/octet-stream' } })).catch((e) => console.warn('could not store the model', e));
+            await store.put(key, new Response(bytes.slice(), { headers: { 'content-type': 'application/octet-stream' } })).catch((e) => console.warn('could not store the model', e));
           }
         }
         onStatus(t('Preparing the {0}…', label));
@@ -57,7 +81,7 @@ const LocalReader = (() => {
     await loadDet(onStatus);
     enc = await session('enc', '/models/manga-ocr/encoder_model.onnx', onStatus, t('OCR model'));
     dec = await session('dec', '/models/manga-ocr/decoder_model.onnx', onStatus, t('OCR model'));
-    if (!vocab) vocab = (await (await fetch('/models/manga-ocr/vocab.txt')).text()).split('\n');
+    if (!vocab) vocab = (await pinnedText('/models/manga-ocr/vocab.txt')).split('\n');
   }
 
   const canvasOf = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
@@ -206,14 +230,12 @@ const LocalReader = (() => {
   let langTally = {};    // script -> number of letters read (accumulates over the chapter)
   async function paddleRec(lang, onStatus) {
     if (!dicts[lang]) dicts[lang] = ['', ...(await (await fetch(`/models/paddle/${lang}.json`)).json()), ' ']; // 0 = blank (CTC)
-    const alt = (window.AHD_PADDLE || {})[lang]; // test hook: a different model file (e.g. the large "server" model)
-    return session('pp-' + lang + (alt ? '@' + alt : ''), alt || `/models/paddle/${lang}.onnx`, onStatus, t('reading model'));
+    return session('pp-' + lang, `/models/paddle/${lang}.onnx`, onStatus, t('reading model'));
   }
 
   // Line detection: probability map → threshold → connected components → boxes (page coordinates).
   async function paddleDetect(src, sx, sy, sw, sh, onStatus) {
-    const altDet = (window.AHD_PADDLE || {}).det; // test hook
-    const det = await session('pp-det' + (altDet ? '@' + altDet : ''), altDet || '/models/paddle/det.onnx', onStatus, t('line detection model'));
+    const det = await session('pp-det', '/models/paddle/det.onnx', onStatus, t('line detection model'));
     const k = 960 / Math.max(sw, sh), w = Math.max(32, Math.round(sw * k / 32) * 32), h = Math.max(32, Math.round(sh * k / 32) * 32);
     const c = canvasOf(w, h), ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(src, sx, sy, sw, sh, 0, 0, w, h);

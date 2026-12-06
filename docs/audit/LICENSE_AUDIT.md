@@ -149,3 +149,31 @@ agreement.
 | Training-data provenance of all models | not examined. |
 | Whether AI-written code is copyrightable by the author in the relevant jurisdiction | not examined; affects enforceability of any license, not compliance with others'. |
 | Independent confirmation of sections 3 and 5 | pending the independent review this package is prepared for. |
+
+## 7. Evaluation: removing the two optional models from the first release
+
+The independent pre-review suggested dropping Manga OCR (ONNX) and Comic Text Detector (ONNX) completely instead of
+keeping them optional. What that would change:
+
+| | Kept optional (current state) | Removed |
+|---|---|---|
+| Default install | unaffected (neither is downloaded) | same |
+| Japanese reading | PP-OCRv5 CJK by default; Manga OCR if the user downloads it | PP-OCRv5 CJK only |
+| Text on artwork | letter-shaped erase if the detector is present, otherwise the box is inpainted | box inpainting only |
+| Code | about 150 lines in `public/local.js` (detector tiles, mask, manga-ocr encoder/decoder), two groups in `models.json`, notes in the documents | removed |
+| License exposure | the project names and links to two files whose terms are unresolved, and contains code written to run them | none: the repository no longer refers to them |
+
+Evidence available for the quality impact, and its limits:
+
+- On the synthetic vertical Japanese page, PP-OCRv5 alone read 5/5 phrases, the same as with Manga OCR. That page
+  uses a clean system font; printed manga lettering and handwriting were **not** compared in this audit.
+- Erasing text on artwork without the detector was checked on one synthetic panel (hatched background): the result
+  was clean. Letter-shaped erasing matters most on detailed artwork, which the synthetic pages do not have.
+
+Assessment: removal costs little for Latin-script, Korean and Chinese material and removes an unresolved question
+from the first public release. For Japanese manga with stylised lettering the dedicated recognizer may read better;
+that difference was not measured here. The models can be added back later, once their terms are clarified or they
+are converted from the Apache-2.0 / GPL-3.0 originals under known terms.
+
+This is a product decision for the author and has not been carried out: the instruction for this round was to
+evaluate the effect and to keep existing features unchanged.
