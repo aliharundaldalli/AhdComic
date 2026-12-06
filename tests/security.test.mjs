@@ -1,0 +1,247 @@
+// Security regression tests for the local server. Run: npm test   (Node >= 22.5, no dependencies)
+// Each test talks to a real server process started on a random port with a temporary data folder.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-test-'));
+const SIBLING = path.join(ROOT, 'models-sibling-test');
+let proc, PORT;
+
+const freePort = () => new Promise((ok) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
+// Raw request: the path is sent exactly as given (no client-side normalisation), headers are fully controlled.
+const raw = (pathname, { method = 'GET', headers = {}, body, host = '127.0.0.1', port } = {}) => new Promise((ok, bad) => {
+  const req = http.request({ host, port: port || PORT, path: pathname, method, headers: { host: `localhost:${PORT}`, ...headers } }, (res) => {
+    const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+  });
+  req.on('error', bad); if (body !== undefined) req.write(body); req.end();
+});
+const json = (r) => JSON.parse(r.body.toString('utf8'));
+const post = (pathname, obj, headers = {}) => raw(pathname, { method: 'POST', body: typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj), headers });
+
+before(async () => {
+  PORT = await freePort();
+  // Hostile environment on purpose: these variables must NOT be able to open the server to the network or enable a login mode.
+  proc = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), AHD_DATA: DATA, AHD_BIND: '0.0.0.0', HOST: '0.0.0.0', AHD_HOST: 'evil.example', AHD_PASSWORD: 'x' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise((ok, bad) => { proc.stdout.on('data', (d) => { if (String(d).includes('http://')) ok(); }); proc.on('exit', (c) => bad(new Error('server exited ' + c))); setTimeout(() => bad(new Error('server did not start')), 15000); });
+  fs.mkdirSync(SIBLING, { recursive: true }); fs.writeFileSync(path.join(SIBLING, 'secret.txt'), 'SIBLING-SECRET');
+});
+after(() => { if (proc) proc.kill(); fs.rmSync(DATA, { recursive: true, force: true }); fs.rmSync(SIBLING, { recursive: true, force: true }); });
+
+test('listens on 127.0.0.1 only, regardless of environment variables', async () => {
+  assert.equal((await raw('/api/info')).status, 200);
+  const addrs = Object.values(os.networkInterfaces()).flat().filter((a) => a && !a.internal && a.family === 'IPv4').map((a) => a.address);
+  for (const a of addrs) {
+    const reached = await new Promise((ok) => { const s = net.connect({ host: a, port: PORT, timeout: 1500 }); s.on('connect', () => { s.destroy(); ok(true); }); s.on('error', () => ok(false)); s.on('timeout', () => { s.destroy(); ok(false); }); });
+    assert.equal(reached, false, `must not accept connections on ${a}`);
+  }
+  assert.deepEqual(json(await raw('/api/info')), { public: false, mac: process.platform === 'darwin', user: null });
+});
+
+test('rejects foreign Host headers (DNS rebinding)', async () => {
+  for (const h of ['evil.example', 'evil.example:' + PORT, 'localhost.evil.example:' + PORT, '0.0.0.0:' + PORT, 'localhost', 'localhost:1', '127.0.0.1:' + (PORT + 1), '[::1]:' + PORT]) {
+    assert.equal((await raw('/api/info', { headers: { host: h } })).status, 403, `Host: ${h}`);
+  }
+  for (const h of ['localhost:' + PORT, '127.0.0.1:' + PORT]) assert.equal((await raw('/api/info', { headers: { host: h } })).status, 200, `Host: ${h}`);
+  // No Host header at all (raw socket, HTTP/1.0 and HTTP/1.1) and an empty one.
+  const bare = (text) => new Promise((ok) => { const s = net.connect(PORT, '127.0.0.1', () => s.write(text)); let buf = ''; s.on('data', (d) => { buf += d; }); s.on('close', () => ok(buf)); s.on('error', () => ok(buf)); setTimeout(() => { s.destroy(); ok(buf); }, 3000); });
+  for (const reqText of ['GET /api/info HTTP/1.0\r\n\r\n', 'GET /api/info HTTP/1.1\r\nConnection: close\r\n\r\n', 'GET /api/info HTTP/1.1\r\nHost: \r\nConnection: close\r\n\r\n']) {
+    const status = Number(((await bare(reqText)).match(/^HTTP\/1\.[01] (\d+)/) || [])[1]);
+    assert.ok(status === 403 || status === 400, `no/empty Host must be refused, got ${status}`);
+  }
+});
+
+test('rejects cross-site requests (Origin and Sec-Fetch-Site)', async () => {
+  const good = `http://localhost:${PORT}`;
+  assert.equal((await raw('/api/keys', { headers: { origin: good } })).status, 200);
+  for (const o of ['https://evil.example', 'null', 'not a url', `http://localhost:${PORT + 1}`, `https://localhost:${PORT}`, `http://localhost.evil.example:${PORT}`]) {
+    assert.equal((await raw('/api/keys', { headers: { origin: o } })).status, 403, 'GET ' + o);
+    assert.equal((await post('/api/key', { id: 'deepl', key: 'k' }, { origin: o })).status, 403, 'POST ' + o);
+  }
+  for (const s of ['cross-site', 'same-site']) assert.equal((await raw('/api/keys', { headers: { 'sec-fetch-site': s } })).status, 403, s);
+  for (const s of ['same-origin', 'none']) assert.equal((await raw('/api/keys', { headers: { 'sec-fetch-site': s } })).status, 200, s);
+  assert.equal(json(await raw('/api/keys')).ids.length, 0, 'no rejected request may have stored a key');
+});
+
+test('only GET, HEAD and POST are accepted', async () => {
+  for (const m of ['PUT', 'DELETE', 'PATCH', 'OPTIONS']) assert.equal((await raw('/api/keys', { method: m })).status, 405, m);
+});
+
+test('security headers and CSP', async () => {
+  const r = await raw('/');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers['x-content-type-options'], 'nosniff');
+  assert.equal(r.headers['x-frame-options'], 'DENY');
+  assert.equal(r.headers['cross-origin-resource-policy'], 'same-origin');
+  assert.equal(r.headers['referrer-policy'], 'no-referrer');
+  const csp = r.headers['content-security-policy'] || '';
+  for (const part of ["default-src 'self'", "connect-src 'self'", "object-src 'none'", "frame-ancestors 'none'", "base-uri 'none'"]) assert.ok(csp.includes(part), part);
+  assert.ok(!/script-src[^;]*'unsafe-inline'/.test(csp), 'no inline scripts');
+  assert.ok(!/script-src[^;]*'unsafe-eval'/.test(csp), "no 'unsafe-eval'");
+  assert.equal(r.headers['access-control-allow-origin'], undefined, 'no CORS grant');
+  assert.equal((await raw('/api/info')).headers['access-control-allow-origin'], undefined);
+});
+
+test('path traversal is blocked for static files and mounts', async () => {
+  const leaks = (r) => r.status === 200 && (r.body.includes('SIBLING-SECRET') || r.body.includes('"onnxruntime-web"') || r.body.includes('createServer'));
+  const paths = ['/../server.js', '/..%2fserver.js', '/%2e%2e/server.js', '/%2e%2e%2fpackage.json', '/..%5cserver.js', '/models/../server.js', '/models/..%2fserver.js',
+    '/models/%2e%2e%2fserver.js', '/models/..%2fmodels-sibling-test/secret.txt', '/models/%2e%2e/models-sibling-test/secret.txt', '/ort/..%2f..%2f..%2fpackage.json',
+    '/models/%00', '/index.html%00.js', '/models/..%2f..%2f..%2f..%2f..%2f..%2fetc/passwd', '//etc/passwd', '/%2fetc%2fpasswd'];
+  for (const p of paths) { const r = await raw(p); assert.ok(!leaks(r), p + ' leaked a file outside its root'); assert.ok(!r.body.includes('root:'), p); }
+  assert.notEqual((await raw('/%E0%A4%A')).status, 500, 'malformed escape must not crash the handler');
+  assert.equal((await raw('/models/')).status, 404, 'directories are not served');
+});
+
+test('removed features are gone from the server', async () => {
+  for (const p of ['/login', '/admin', '/al.html', '/api/login', '/api/logout', '/api/password', '/api/admin/users', '/api/dex/chapter?id=x', '/api/dex/title?id=x', '/api/dex/page?id=x&i=0',
+    '/api/grab?u=https%3A%2F%2Fexample.com%2Fa.jpg', '/api/grabpage?u=https%3A%2F%2Fexample.com%2F']) {
+    assert.equal((await raw(p)).status, 404, p); assert.equal((await post(p, {})).status, 404, 'POST ' + p);
+  }
+  const src = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+  for (const w of ['mangadex', '/api/grab', '/api/dex', 'bookmarklet', 'AHD_PASSWORD', 'AHD_BIND', 'AHD_HOST', 'scrypt', 'set-cookie']) assert.ok(!src.toLowerCase().includes(w.toLowerCase()), 'source still mentions ' + w);
+});
+
+test('API keys: stored with owner-only permissions, never returned, never echoed', async () => {
+  const SECRET = 'sk-test-' + 'A1b2C3d4E5f6G7h8';
+  assert.equal((await post('/api/key', { id: 'https://api.example.test/v1', key: SECRET })).status, 200);
+  const ids = json(await raw('/api/keys')).ids;
+  assert.deepEqual(ids, ['https://api.example.test/v1']);
+  for (const p of ['/api/keys', '/api/info', '/api/projects', '/', '/app.js']) assert.ok(!(await raw(p)).body.includes(SECRET), p + ' must not contain the key');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(DATA, 'ahdcomic.db')).mode & 0o777, 0o600);
+  assert.equal((await post('/api/key', { id: 'x', key: { a: 1 } })).status, 400);
+  assert.equal((await post('/api/key', { id: ['x'], key: 'k' })).status, 400);
+  assert.equal((await post('/api/key', { id: 'https://api.example.test/v1', key: '' })).status, 200);
+  assert.deepEqual(json(await raw('/api/keys')).ids, []);
+});
+
+test('SQL injection strings are stored and compared as data', async () => {
+  const evil = "x'); DROP TABLE tr_cache; --", evil2 = '" OR 1=1 --';
+  assert.equal((await post('/api/cache/put', { provider: evil, lang: evil2, pairs: [[evil, evil2], ['plain', 'düz']] })).status, 200);
+  assert.deepEqual(json(await post('/api/cache/get', { provider: evil, lang: evil2, texts: [evil, 'plain', 'missing'] })).hits, [evil2, 'düz', null]);
+  assert.deepEqual(json(await post('/api/cache/get', { provider: 'other', lang: evil2, texts: [evil] })).hits, [null]);
+  assert.equal((await post('/api/key', { id: "a' OR '1'='1", key: 'k' })).status, 200);
+  assert.deepEqual(json(await raw('/api/keys')).ids, ["a' OR '1'='1"]);
+  await post('/api/key', { id: "a' OR '1'='1", key: '' });
+});
+
+test('malformed and oversized bodies are rejected without crashing', async () => {
+  for (const b of ['{', 'null', '[]', '"x"', '{"texts":"notarray"}', '{"pairs":[1,2]}']) {
+    for (const p of ['/api/cache/get', '/api/cache/put', '/api/key']) { const r = await post(p, b); assert.ok(r.status === 400 || r.status === 500, `${p} ${b} -> ${r.status}`); }
+  }
+  const big = await post('/api/cache/get', Buffer.alloc(6 * 1024 * 1024, 0x61)).catch((e) => ({ status: 'closed:' + e.code }));
+  assert.ok(big.status === 500 || String(big.status).startsWith('closed'), 'oversized JSON body must be refused, got ' + big.status);
+  assert.equal((await raw('/api/info')).status, 200, 'server still alive');
+});
+
+test('saved files stay inside the data folder', async () => {
+  const names = ['../../escape', '..', '/etc/passwd', 'a/../../b', '.hidden', 'C:\\x', 'ok name'];
+  for (const n of names) {
+    const r = await post(`/api/save?project=${encodeURIComponent(n)}&name=${encodeURIComponent(n + '.jpg')}`, Buffer.from('x'));
+    assert.equal(r.status, 200, n); const out = json(r);
+    assert.ok(path.resolve(out.file).startsWith(path.join(DATA, 'output') + path.sep), n + ' -> ' + out.file);
+    const pr = await post(`/api/project/put?project=${encodeURIComponent(n)}&name=${encodeURIComponent(n)}`, Buffer.from('{}'));
+    assert.equal(pr.status, 200, n);
+  }
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  for (const f of walk(DATA)) assert.ok(f.startsWith(DATA + path.sep), f);
+  assert.ok(!fs.existsSync(path.join(path.dirname(DATA), 'escape')), 'nothing written outside the data folder');
+  assert.equal((await post('/api/project/delete?project=' + encodeURIComponent('../../'), '')).status, 200);
+  assert.ok(fs.existsSync(DATA), 'traversal in delete must not remove parent folders');
+});
+
+test('image endpoint refuses non-image files; listing needs an existing folder', async () => {
+  assert.equal((await raw('/api/file?path=' + encodeURIComponent(path.join(ROOT, 'server.js')))).status, 400);
+  assert.equal((await raw('/api/file?path=' + encodeURIComponent('/etc/passwd'))).status, 400);
+  const r = await raw('/api/list?dir=' + encodeURIComponent(path.join(DATA, 'does-not-exist')));
+  assert.equal(r.status, 500);
+});
+
+test('image endpoint checks the content, not only the name (links and renamed files)', async () => {
+  const dir = path.join(DATA, 'pages'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'secret.txt'), 'PRIVATE-NOTES');
+  fs.symlinkSync(path.join(dir, 'secret.txt'), path.join(dir, 'link.png'));       // a link named like an image
+  fs.writeFileSync(path.join(dir, 'renamed.jpg'), '<script>alert(1)</script>');     // text named like an image
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  fs.writeFileSync(path.join(dir, 'real.png'), png);
+  for (const f of ['link.png', 'renamed.jpg']) {
+    const r = await raw('/api/file?path=' + encodeURIComponent(path.join(dir, f)));
+    assert.equal(r.status, 400, f); assert.ok(!r.body.includes('PRIVATE-NOTES') && !r.body.includes('<script>'), f);
+  }
+  const ok = await raw('/api/file?path=' + encodeURIComponent(path.join(dir, 'real.png')));
+  assert.equal(ok.status, 200); assert.equal(ok.headers['content-type'], 'image/png'); assert.ok(ok.body.equals(png));
+  assert.equal((await raw('/api/file?path=' + encodeURIComponent(dir + '.png'))).status, 500); // does not exist
+});
+
+test('translation proxy: no key, no call; only http(s) targets', async () => {
+  assert.equal((await post('/api/llm/chat/completions', {}, { 'x-base-url': 'https://api.example.test/v1' })).status, 400);
+  for (const base of ['file:///etc/passwd', 'ftp://example.test', 'javascript:alert(1)', 'https://user:pass@example.test']) {
+    await post('/api/key', { id: base, key: 'k' });
+    assert.equal((await post('/api/llm/chat/completions', {}, { 'x-base-url': base })).status, 400, base);
+    await post('/api/key', { id: base, key: '' });
+  }
+});
+
+test('translation proxy: the key goes only to the saved address, redirects are refused, answers are never served as HTML', async () => {
+  const seen = [];
+  const upstream = http.createServer((req, res) => {
+    seen.push({ url: req.url, auth: req.headers.authorization || '' });
+    if (req.url.startsWith('/v1/redirect')) { res.writeHead(302, { location: `http://127.0.0.1:${otherPort}/steal` }); return res.end(); }
+    if (req.url.startsWith('/v1/html')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<script>alert(1)</script>'); }
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}');
+  });
+  const other = http.createServer((req, res) => { seen.push({ url: 'OTHER' + req.url, auth: req.headers.authorization || '' }); res.end('x'); });
+  await new Promise((ok) => upstream.listen(0, '127.0.0.1', ok)); await new Promise((ok) => other.listen(0, '127.0.0.1', ok));
+  const upPort = upstream.address().port, otherPort = other.address().port;
+  const base = `http://127.0.0.1:${upPort}/v1`, KEY = 'sk-test-PROXY-0123456789';
+  try {
+    await post('/api/key', { id: base, key: KEY });
+    const good = await post('/api/llm/chat/completions', { a: 1 }, { 'x-base-url': base });
+    assert.equal(good.status, 200); assert.deepEqual(json(good), { ok: true });
+    assert.equal(seen.at(-1).auth, 'Bearer ' + KEY);
+    // An address without a saved key gets nothing, even on the same host.
+    const noKey = await post('/api/llm/chat/completions', {}, { 'x-base-url': `http://127.0.0.1:${otherPort}/v1` });
+    assert.equal(noKey.status, 400); assert.ok(!seen.some((x) => x.url.startsWith('OTHER')));
+    // A redirect is not followed: the Authorization header never reaches the second server.
+    const red = await post('/api/llm/redirect', {}, { 'x-base-url': base });
+    assert.equal(red.status, 500); assert.ok(!seen.some((x) => x.url.startsWith('OTHER')), 'redirect target was contacted');
+    assert.ok(!red.body.includes(KEY));
+    // An HTML answer is passed on as plain text.
+    const html = await post('/api/llm/html', {}, { 'x-base-url': base });
+    assert.match(html.headers['content-type'], /^text\/plain/); assert.equal(html.headers['x-content-type-options'], 'nosniff');
+    // The path cannot move the request to another host.
+    for (const p of ['/api/llm/@127.0.0.1:' + otherPort + '/x', '/api/llm//127.0.0.1:' + otherPort + '/x', '/api/llm/..%2f..%2fx']) {
+      await post(p, {}, { 'x-base-url': base }); assert.ok(!seen.some((x) => x.url.startsWith('OTHER')), p);
+    }
+    for (const r of [good, noKey, red, html]) assert.ok(!r.body.includes(KEY), 'key echoed');
+  } finally { await post('/api/key', { id: base, key: '' }); upstream.close(); other.close(); }
+});
+
+test('client code: no dynamic code execution, no third-party hosts', async () => {
+  const files = ['public/app.js', 'public/local.js', 'public/i18n.js', 'public/index.html'];
+  const allowed = [/^https:\/\/api\.openai\.com\//, /^https:\/\/api\.anthropic\.com\//, /^https:\/\/generativelanguage\.googleapis\.com\//, /^https:\/\/api\.deepseek\.com/, /^https:\/\/open\.bigmodel\.cn\//, /^http:\/\/www\.w3\.org\//];
+  for (const f of files) {
+    const s = fs.readFileSync(path.join(ROOT, f), 'utf8');
+    assert.ok(!/\beval\s*\(/.test(s), f + ': eval'); assert.ok(!/new\s+Function\s*\(/.test(s), f + ': new Function');
+    assert.ok(!/document\.write\s*\(/.test(s), f + ': document.write'); assert.ok(!/setTimeout\s*\(\s*['"`]/.test(s), f + ': string setTimeout');
+    for (const u of s.match(/https?:\/\/[^\s'"`<>)]+/g) || []) assert.ok(allowed.some((re) => re.test(u)) || /localhost|127\.0\.0\.1/.test(u), `${f}: unexpected external URL ${u}`);
+    if (f.endsWith('.html')) { assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(s), 'inline <script>'); assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(s), 'inline event handler'); assert.ok(!/<(script|link|img|iframe)[^>]+(src|href)=["']https?:/i.test(s), 'external resource'); }
+  }
+});
+
+test('starts with a data folder that does not exist yet (AHD_DATA)', async () => {
+  const dir = path.join(DATA, 'new', 'data folder'); const port = await freePort();
+  const p2 = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, PORT: String(port), AHD_DATA: dir }, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await new Promise((ok, bad) => { p2.stdout.on('data', (d) => { if (String(d).includes('http://')) ok(); }); p2.on('exit', (c) => bad(new Error('server exited ' + c))); setTimeout(() => bad(new Error('server did not start')), 15000); });
+    assert.equal((await raw('/api/info', { port, headers: { host: `localhost:${port}` } })).status, 200);
+    assert.ok(fs.existsSync(path.join(dir, 'ahdcomic.db')));
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'ahdcomic.db')).mode & 0o777, 0o600);
+  } finally { p2.kill(); }
+});

@@ -1,0 +1,25 @@
+# Dependencies and downloaded models (never stored in the repository)
+node_modules/
+models
+models/
+
+# Personal data: API keys and the translation cache live in this file
+ahdcomic.db
+ahdcomic.db-*
+*.db
+
+# Working files: loaded pages, projects, outputs
+input/
+output/
+projects/
+temp_images*/
+
+# Compiled macOS OCR helper (built from tools/ocr.swift)
+tools/ocr
+
+# Environment, tool settings and operating system files
+.env
+.env.*
+.claude/
+.DS_Store
+*.log

@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AhdComic</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<button id="sideToggle" type="button" title="Open / close the menu">☰ Menu</button>
+<aside id="side">
+  <button id="sideClose" type="button" class="primary">Show pages</button>
+  <h1>AhdComic</h1>
+
+  <section>
+    <h2>Source</h2>
+    <label>Interface language
+      <select id="uiLang"><option value="en">English</option><option value="tr">Türkçe</option></select>
+    </label>
+    <label>Folder path
+      <input id="dir" type="text" placeholder="/path/to/chapter-folder" spellcheck="false">
+    </label>
+    <div class="row">
+      <button id="loadDir">Load folder</button>
+      <button id="pickDir" class="ghost">Choose folder</button>
+      <button id="pick" class="ghost">Choose files</button>
+      <input id="files" type="file" accept="image/*" multiple hidden>
+      <input id="dirFiles" type="file" webkitdirectory multiple hidden>
+    </div>
+    <div id="chapterBox" hidden>
+      <label>Chapter <select id="chapter"></select></label>
+      <button id="runChapters" class="ghost" title="Translates every chapter in turn and saves each one under its own name">Translate and save all chapters</button>
+    </div>
+    <div id="projBox" hidden>
+      <label>Saved projects <select id="projects"></select></label>
+      <div class="row"><button id="openProj">Open</button><button id="delProj" class="ghost">Delete</button></div>
+    </div>
+    <label>Type
+      <select id="mode">
+        <option value="auto">Auto-detect</option>
+        <option value="manhwa">Manhwa (long strip)</option>
+        <option value="manga">Manga (single pages)</option>
+      </select>
+    </label>
+    <p class="hint">You can drag and drop images or a chapter folder onto the window.</p>
+  </section>
+
+  <section>
+    <h2>Reading the page</h2>
+    <label>Reader
+      <select id="reader">
+        <option value="local">Local OCR — PaddleOCR (in the browser)</option>
+        <option value="vision">Local OCR — macOS</option>
+        <option value="api">Vision model (API)</option>
+      </select>
+    </label>
+    <div id="apiBox">
+    <p class="hint">Vision model: used for full-page reading and for the "AI" button on boxes.</p>
+    <label>Provider (vision-capable)
+      <select id="preset">
+        <option value="https://generativelanguage.googleapis.com/v1beta/openai">Gemini</option>
+        <option value="https://api.openai.com/v1">OpenAI</option>
+        <option value="https://api.anthropic.com/v1">Claude</option>
+        <option value="https://open.bigmodel.cn/api/paas/v4">GLM</option>
+        <option value="">Custom address</option>
+      </select>
+    </label>
+    <label>API address <input id="baseUrl" type="text" spellcheck="false"></label>
+    <label>API key <input id="apiKey" type="password" autocomplete="off"></label>
+    <label>Model
+      <input id="model" type="text" list="models" spellcheck="false" placeholder="Click 'Fetch models'">
+      <datalist id="models"></datalist>
+    </label>
+    <button id="fetchModels" class="ghost">Fetch models</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Translation</h2>
+    <label>Target language
+      <select id="lang">
+        <option value="Türkçe">Turkish</option>
+        <option value="English">English</option>
+        <option value="Spanish">Spanish</option>
+        <option value="Portuguese">Portuguese (Brazil)</option>
+        <option value="French">French</option>
+        <option value="German">German</option>
+        <option value="Italian">Italian</option>
+        <option value="Indonesian">Indonesian</option>
+        <option value="Polish">Polish</option>
+      </select>
+    </label>
+    <label>Translator
+      <select id="tr">
+        <option value="none">By hand / elsewhere (read only)</option>
+        <option value="same">Same as the reader model</option>
+        <option value="deepl">DeepL</option>
+        <option value="https://api.deepseek.com">DeepSeek</option>
+        <option value="https://open.bigmodel.cn/api/paas/v4">GLM</option>
+        <option value="https://api.openai.com/v1">OpenAI</option>
+        <option value="https://api.anthropic.com/v1">Claude</option>
+        <option value="https://generativelanguage.googleapis.com/v1beta/openai">Gemini</option>
+      </select>
+    </label>
+    <div id="trBox" hidden>
+      <label>Translation API key <input id="trKey" type="password" autocomplete="off"></label>
+      <label id="trModelBox">Translation model
+        <input id="trModel" type="text" list="trModels" spellcheck="false">
+        <datalist id="trModels"></datalist>
+      </label>
+      <button id="fetchTrModels" class="ghost">Fetch models</button>
+    </div>
+    <label>Name glossary (one per line: source = translation)
+      <textarea id="glossary" rows="3" placeholder="Cierne = Sierne&#10;House Rochest = House of Rochest" spellcheck="false"></textarea>
+    </label>
+    <label>Notes
+      <textarea id="notes" rows="3" placeholder="Character names, forms of address, tone…"></textarea>
+    </label>
+  </section>
+
+  <section>
+    <h2>Text</h2>
+    <label>Font
+      <select id="font">
+        <option value='"Comic Relief", "Comic Sans MS", "Chalkboard SE", sans-serif'>Comic Relief (dialogue)</option>
+        <option value='"Patrick Hand", "Comic Sans MS", sans-serif'>Patrick Hand (handwriting)</option>
+        <option value='"Mali", "Comic Sans MS", sans-serif'>Mali (rounded)</option>
+        <option value='"Bangers", "Impact", sans-serif'>Bangers (sound effect)</option>
+        <option value='"Comic Sans MS", "Chalkboard SE", sans-serif'>Comic Sans</option>
+        <option value='"Chalkboard SE", "Comic Sans MS", sans-serif'>Chalkboard</option>
+        <option value='"Marker Felt", "Comic Sans MS", sans-serif'>Marker Felt</option>
+        <option value='"Avenir Next Condensed", "Arial Narrow", sans-serif'>Narrow sans</option>
+        <option value='"Helvetica Neue", Arial, sans-serif'>Helvetica</option>
+      </select>
+    </label>
+    <label class="check"><input id="upper" type="checkbox"> UPPERCASE</label>
+    <label class="check"><input id="art" type="checkbox"> Also translate text on art</label>
+    <label class="check" title="The old text is erased even in boxes with an empty translation; the page stays clean and you write the text into the boxes yourself"><input id="cleanEmpty" type="checkbox"> Also erase boxes without a translation (I'll write the text)</label>
+  </section>
+
+  <section class="actions">
+    <button id="run" class="primary">Translate all</button>
+    <button id="stop" class="ghost" disabled>Stop</button>
+    <button id="runClean" class="ghost" title="Reads the pages and erases the old text but does not translate; the boxes stay empty and you write the text yourself. On translated pages it removes the translations (asks for confirmation)">Clean only (I'll write the text)</button>
+    <button id="rerunAll" class="ghost" title="Reads and translates every page from scratch; the current boxes and edits are lost">Rescan all</button>
+    <div class="row"><button id="exportBtn" class="ghost" title="Get the read texts as JSON">Export texts</button><button id="importBtn" class="ghost" title="Load the filled-in JSON">Import translations</button></div>
+    <button id="toggle" class="ghost" title="Shortcut: O">Show original</button>
+    <button id="read" class="ghost" title="Shows the pages one under another without gaps. Shortcut: R, exit: Esc">Read in browser</button>
+    <label>Output name <input id="project" type="text" value="chapter"></label>
+    <button id="save" title="Writes the pages to the output folder on this computer">Save to folder</button>
+    <div class="row">
+      <select id="dlKind" title="Download format">
+        <option value="cbz">CBZ (comic book archive)</option>
+        <option value="zip-jpg">ZIP — JPEG pages</option>
+        <option value="zip-png">ZIP — PNG pages</option>
+        <option value="zip-clean">ZIP — clean pages (no text, PNG)</option>
+        <option value="pdf">PDF</option>
+      </select>
+      <button id="dl" class="primary">Download</button>
+    </div>
+    <button id="dlClean" class="ghost" title="Downloads the pages as a ZIP with the old text erased and no translation drawn">Download clean pages (no text)</button>
+    <p id="status" class="hint"></p>
+    <button id="clearWork" class="ghost" hidden title="Deletes the pages, translations and edits stored in this browser">Clear work</button>
+  </section>
+</aside>
+
+<div id="busy" hidden><span class="spin"></span><span id="busyText"></span><div id="busyBar" hidden><i id="busyFill"></i></div></div>
+<div id="zoombar" title="Zoom (Ctrl/⌘ + wheel also works)"><button id="zoomOut">−</button><span id="zoomLabel">fit</span><button id="zoomIn">+</button><button id="zoomFit">fit</button></div>
+<main id="main">
+  <button id="readExit" title="Esc">Exit reading</button>
+  <div id="empty">Load a folder or drop images here.</div>
+  <div id="pages"></div>
+</main>
+
+<aside id="edit" hidden>
+  <header>
+    <h2 id="editTitle">Page</h2>
+    <span class="pager"><button id="prevPage" class="ghost" title="Previous page (left arrow)">‹</button><button id="nextPage" class="ghost" title="Next page (right arrow)">›</button><button id="editClose" class="ghost">Close</button></span>
+  </header>
+  <div class="row" id="tools">
+    <button data-tool="move" class="on" title="Drag a text box; resize it from its corner">Move</button>
+    <button data-tool="new" title="Draw a new text box by dragging on the page">New text</button>
+    <button data-tool="mark" title="Draw a box around text outside a bubble (sound effect, small reaction): it is read and translated, and the old text is erased">Mark text</button>
+    <button data-tool="title" title="Draw a box around a title (cover text, chapter name, large effect): it is read and translated, and the old text is erased; the translation is drawn in the title font, large and in the text's own color">Mark title</button>
+    <button data-tool="erase" title="Paint over the area to erase; the art underneath is regenerated">Erase brush</button>
+    <button data-tool="lasso" title="Outline the area to erase; its inside is regenerated (for large effects)">Lasso</button>
+    <button data-tool="restore" title="Brings back the original page where you paint (if erasing took too much)">Restore</button>
+    <button data-tool="paint" title="Covers the area you paint with the selected flat color (fast and clean on flat backgrounds)">Flat color</button>
+    <button data-tool="balloon" title="Draw a new speech bubble by dragging on the page: filled with the brush color, with a black outline; a text box is placed inside it">Add bubble</button>
+  </div>
+  <label>Brush size <input id="brush" type="range" min="2" max="80" value="16"></label>
+  <div class="row brushrow"><label>Brush color <input id="brushColor" type="color" value="#ffffff"></label><button id="pickBrush" class="ghost" title="Pick the brush color from the page">⌖ pick from page</button></div>
+  <label>Shape of the bubble to add <select id="balloonShape"><option value="oval">oval</option><option value="box">square box</option></select></label>
+  <div class="row">
+    <button id="undoBtn" class="ghost" title="Cmd/Ctrl+Z">Undo</button>
+    <button id="redraw" class="ghost" title="Boxes and translations stay the same; the old text is erased again (inpaint) and the page is redrawn from scratch">Re-erase and redraw</button>
+  </div>
+  <div class="row">
+    <button id="rescan" class="ghost" title="Reads and translates this page from scratch; the current boxes and edits are lost (you can go back with Undo)">Rescan</button>
+    <button id="retranslate" class="ghost" title="Boxes and the read text stay the same; only the translations are redone">Retranslate</button>
+    <button id="openClean" class="ghost" title="Opens this page in a new tab with its text erased and no translation drawn">Open clean</button>
+    <button id="wipePage" class="ghost" title="Removes all boxes and brush work on this page; the page returns to its original state (you can go back with Undo)">Reset page</button>
+  </div>
+  <div id="items"></div>
+</aside>
+
+<dialog id="io">
+  <h2 id="ioTitle"></h2>
+  <p id="ioHint" class="hint"></p>
+  <div id="ioExport">
+    <label class="check"><input id="ioPrompt" type="checkbox" checked> Put the instructions for the AI at the top</label>
+    <label class="check"><input id="ioEmpty" type="checkbox"> Only those with an empty translation</label>
+  </div>
+  <textarea id="ioText" rows="16" spellcheck="false"></textarea>
+  <div class="row">
+    <button id="ioCopy">Copy</button>
+    <button id="ioSave" class="ghost">Download as file</button>
+    <button id="ioApply" class="primary" hidden>Apply</button>
+    <button id="ioClose" class="ghost">Close</button>
+  </div>
+</dialog>
+
+<script src="lang/tr.html.js"></script>
+<script src="lang/tr.app.js"></script>
+<script src="lang/tr.local.js"></script>
+<script src="lang/tr.server.js"></script>
+<script src="i18n.js"></script>
+<script src="local.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
