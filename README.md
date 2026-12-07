@@ -50,13 +50,13 @@ the data it receives is governed by that provider's terms, not by this project.
 ## Requirements
 
 - [Node.js](https://nodejs.org) 22.5 or newer
-- A current Chrome, Edge or Safari
+- **macOS** and a current **Google Chrome** (officially tested environment; Windows, Linux, Safari, Firefox, and Edge are not tested and carry no compatibility or support guarantee)
 - About 250 MB of disk space for the default models (about 800 MB with both optional models)
 
 ## Install
 
 ```bash
-git clone <repository address> ahdcomic
+git clone https://github.com/aliharundaldalli/AhdComic.git ahdcomic
 ```
 
 ```bash
@@ -160,6 +160,10 @@ can be checked with `node tools/download-models.mjs --verify`. See [SECURITY.md]
 - The first run loads the models into the browser, which takes a while; later runs use the cache.
 - Target languages other than Turkish and English are offered but have had little testing. The bundled fonts cover
   Latin script only.
+- **Tested platform scope:** The officially tested environment for v1.0.0 is **macOS and Google Chrome** only. Windows,
+  Linux, Safari, Firefox, and Edge were not tested and carry no compatibility or support guarantee.
+- **API providers:** Remote translation providers (`DeepL`, OpenAI-compatible services) and the vision-model reader were
+  tested only against a local mock server (`tests/mock-llm.mjs`), not against live remote provider APIs.
 
 ## License
 

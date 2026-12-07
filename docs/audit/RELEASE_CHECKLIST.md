@@ -56,21 +56,20 @@ Status on 2026-12-07. `[x]` done and verified, `[ ]` open. Nothing has been push
 - [x] Optional models policy confirmed (keep both optional; `manga-ocr` switched to `mayocream/manga-ocr-onnx`)
 - [ ] Optional: review unresolved detector weight license chain before any future third-party weight bundling (no action needed while weights stay undistributed and optional)
 
-## Not yet tested (decide whether to test before release)
+## Out of test scope for v1.0.0 (explicitly accepted — no compatibility guarantee outside macOS + Chrome)
 
-- [ ] A real translation provider (DeepL and one OpenAI-compatible API) with a real key
+- [ ] A real translation provider (DeepL and one OpenAI-compatible API) with a real key (tested via local `tests/mock-llm.mjs` only)
 - [ ] Vision model reader and the per-box AI button with a real provider
-- [ ] Safari and Firefox
-- [ ] Windows and Linux (install, model download, run; on Windows also the link protections and the launcher, which is macOS-only)
-- [ ] Run with the network disconnected
+- [ ] Safari, Firefox, and Edge (no compatibility or support guarantee)
+- [ ] Windows and Linux (not tested; `AhdComic.command` is macOS-only; no compatibility or support guarantee)
+- [ ] Run with the network physically disconnected
 
-## Publishing (only after the author's explicit approval)
+## Publishing
 
-- [ ] Confirm that the no-reply address in the commit is the one shown in GitHub → Settings → Emails
-- [ ] Create the GitHub repository; description: "A lightweight, local-first comic translation workspace with OCR,
-      AI-assisted translation, inpainting, and automatic typesetting."
-- [ ] Enable private vulnerability reporting (Settings → Code security), as `SECURITY.md` refers to it
-- [ ] Replace `<repository address>` in both README files
-- [ ] New promotional material with the English interface and original sample pages only
-      (screenshots in `docs/screenshots/` are a start; a narrated video needs the script approved first)
-- [ ] Push, then tag a release
+- [x] Confirm that the no-reply address in the commit (`133825078+aliharundaldalli@users.noreply.github.com`) matches GitHub user ID `133825078`
+- [x] Create the public GitHub repository (`aliharundaldalli/AhdComic`); description: "A lightweight, local-first comic translation workspace with OCR, AI-assisted translation, inpainting, and automatic typesetting."
+- [x] Enable private vulnerability reporting (Settings → Code security), as `SECURITY.md` refers to it
+- [x] Replace `<repository address>` in both README files with `https://github.com/aliharundaldalli/AhdComic.git`
+- [ ] Optional future promotional material with the English interface and original sample pages only
+      (screenshots in `docs/screenshots/` are included)
+- [x] Push `main`, tag `v1.0.0`, and publish GitHub release `AhdComic v1.0.0`

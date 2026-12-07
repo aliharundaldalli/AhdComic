@@ -50,13 +50,13 @@ proje değil, o sağlayıcının koşulları belirler.
 ## Gerekenler
 
 - [Node.js](https://nodejs.org) 22.5 ya da üstü
-- Güncel bir Chrome, Edge ya da Safari
+- **macOS** ve güncel bir **Google Chrome** (resmî olarak test edilen ortam; Windows, Linux, Safari, Firefox ve Edge test edilmemiştir; uyumluluk veya destek garantisi verilmez)
 - Varsayılan modeller için yaklaşık 250 MB disk alanı (isteğe bağlı iki modelle birlikte yaklaşık 800 MB)
 
 ## Kurulum
 
 ```bash
-git clone <deponun adresi> ahdcomic
+git clone https://github.com/aliharundaldalli/AhdComic.git ahdcomic
 ```
 
 ```bash
@@ -160,6 +160,11 @@ kapsandığı, neyin kapsanmadığı için [SECURITY.md](SECURITY.md) ve [docs/a
 - İlk çalıştırmada modellerin tarayıcıya yüklenmesi biraz sürer; sonrakiler önbellekten gelir.
 - Türkçe ve İngilizce dışındaki hedef diller sunulur ama az denenmiştir. Gömülü yazı tipleri yalnızca Latin
   harflerini kapsar.
+- **Test edilen ortam kapsamı:** v1.0.0 için resmî olarak test edilen ortam yalnızca **macOS ve Google Chrome**'dur.
+  Windows, Linux, Safari, Firefox ve Edge test edilmemiştir; bu platform ve tarayıcılar için uyumluluk veya destek garantisi
+  verilmez.
+- **API sağlayıcıları:** Uzak çeviri sağlayıcıları (`DeepL`, OpenAI uyumlu hizmetler) ve görüntü okuyan model yolu gerçek
+  ücretli sağlayıcı API'leriyle değil, yalnızca yerel sahte sağlayıcı (`tests/mock-llm.mjs`) ile test edilmiştir.
 
 ## Lisans
 
