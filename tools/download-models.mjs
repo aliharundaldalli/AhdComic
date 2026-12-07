@@ -22,7 +22,9 @@ const HF = 'https://huggingface.co';
 
 // group -> { optional, note, repos: [{ repo, rev, files: [[target, file in the repository, bytes, sha256]] }] }
 // The pins (revision, size, SHA-256) live in public/models.json, which the app also reads to check each model when it is loaded.
-const GROUPS = JSON.parse(fs.readFileSync(path.join(path.dirname(root), 'public', 'models.json'), 'utf8')).groups;
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(path.dirname(root), 'public', 'models.json'), 'utf8'));
+const GROUPS = MANIFEST.groups;
+const DERIVED = MANIFEST.derived || {};
 
 
 const args = process.argv.slice(2);
@@ -72,24 +74,47 @@ for (const g of groups) {
     }
   }
 }
-if (verifyOnly) { console.log(failed ? `\n${failed} required file(s) are missing or do not match the pinned digests.` : '\nAll required files are present and every present file matches its pinned digest.'); process.exit(failed ? 1 : 0); }
+if (verifyOnly) {
+  for (const [rel, [group, , size, digest]] of Object.entries(DERIVED)) {
+    if (!groups.includes(group)) continue;
+    const dst = path.join(root, rel);
+    if (!fs.existsSync(dst)) { console.error('MISSING   ', rel); failed++; continue; }
+    const st = fs.statSync(dst);
+    if ((size && st.size !== size) || (await sha256(dst)) !== digest) { console.error('MISMATCH  ', rel); failed++; continue; }
+    console.log('ok        ', rel);
+  }
+  console.log(failed ? `\n${failed} required file(s) are missing or do not match the pinned digests.` : '\nAll required files are present and every present file matches its pinned digest.');
+  process.exit(failed ? 1 : 0);
+}
 
 // The character dictionary of the PaddleOCR recognition models is inside the .yml file; it is extracted as .json for the browser.
-for (const lang of ['latin', 'korean', 'cjk']) {
-  const yml = path.join(root, 'paddle', lang + '.yml'); if (!fs.existsSync(yml)) continue;
-  const out = []; let on = false;
-  for (const line of fs.readFileSync(yml, 'utf8').split('\n')) {
-    if (line.trim().startsWith('character_dict')) { on = true; continue; }
-    if (!on) continue;
-    const m = line.match(/^\s*-\s?(.*)$/);
-    if (!m) { if (line.trim() === '') continue; break; }
-    let v = m[1];
-    if (v.length >= 2 && v[0] === v[v.length - 1] && (v[0] === "'" || v[0] === '"')) v = v[0] === "'" ? v.slice(1, -1).replace(/''/g, "'") : JSON.parse(v);
-    out.push(v);
+if (groups.includes('paddle')) {
+  for (const lang of ['latin', 'korean', 'cjk']) {
+    const rel = `paddle/${lang}.json`;
+    const yml = path.join(root, 'paddle', lang + '.yml'); if (!fs.existsSync(yml)) continue;
+    const out = []; let on = false;
+    for (const line of fs.readFileSync(yml, 'utf8').split('\n')) {
+      if (line.trim().startsWith('character_dict')) { on = true; continue; }
+      if (!on) continue;
+      const m = line.match(/^\s*-\s?(.*)$/);
+      if (!m) { if (line.trim() === '') continue; break; }
+      let v = m[1];
+      if (v.length >= 2 && v[0] === v[v.length - 1] && (v[0] === "'" || v[0] === '"')) v = v[0] === "'" ? v.slice(1, -1).replace(/''/g, "'") : JSON.parse(v);
+      out.push(v);
+    }
+    if (!out.length) { console.error(`Could not extract the dictionary from ${lang}.yml`); process.exit(1); }
+    const buf = Buffer.from(JSON.stringify(out), 'utf8');
+    const gotSha = crypto.createHash('sha256').update(buf).digest('hex');
+    const pin = DERIVED[rel];
+    if (!pin || (pin[2] && buf.length !== pin[2]) || gotSha !== pin[3]) {
+      console.error(`FAILED: ${rel} digest ${gotSha} (${buf.length} bytes) differs from the pinned value in models.json.`);
+      process.exit(1);
+    }
+    const dst = path.join(root, rel), part = dst + '.part';
+    fs.writeFileSync(part, buf);
+    fs.renameSync(part, dst);
+    console.log(`dictionary ${rel} (${out.length} characters, verified)`);
   }
-  if (!out.length) { console.error(`Could not extract the dictionary from ${lang}.yml`); process.exit(1); }
-  fs.writeFileSync(path.join(root, 'paddle', lang + '.json'), JSON.stringify(out));
-  console.log(`dictionary paddle/${lang}.json (${out.length} characters)`);
 }
 const skipped = Object.keys(GROUPS).filter((g) => GROUPS[g].optional && !groups.includes(g));
 if (skipped.length) console.log(`\nNot downloaded (optional, license status unclear; see THIRD_PARTY_NOTICES.md): ${skipped.join(', ')}`);

@@ -1,5 +1,5 @@
 {
- "_comment": "Pinned model files: repository revision, size in bytes and SHA-256 of every file. Read by tools/download-models.mjs (download and verification) and by public/local.js (verification each time a model is loaded). Format of a file entry: [path under models/, file name in the repository, bytes (0 = small text file), sha256].",
+ "_comment": "Pinned model files: repository revision, size in bytes and SHA-256 of every file. Read by tools/download-models.mjs (download and verification) and by public/local.js (verification each time a model is loaded). Format of a file entry: [path under models/, file name in the repository, bytes (0 = small text file), sha256]. The 'derived' section pins deterministic files generated locally from the verified source files (such as PaddleOCR character dictionaries).",
  "groups": {
   "paddle": {
    "note": "PP-OCRv5 mobile text detection and recognition (Latin, Korean, Chinese/Japanese). Apache-2.0.",
@@ -77,5 +77,10 @@
     }
    ]
   }
+ },
+ "derived": {
+  "paddle/latin.json": ["paddle", "paddle/latin.yml", 4291, "705592cc40b955ac82cdfdb049ec75f0a9041824d524eeb946a913a34d285409"],
+  "paddle/korean.json": ["paddle", "paddle/korean.yml", 71344, "34108ff074b9461c178e26081832ab4403f2d1b6fc2057537b69310e64cb65a1"],
+  "paddle/cjk.json": ["paddle", "paddle/cjk.yml", 110781, "02c0a0121c577dfa211f11de21084e3abd23478a77ea4fbdf71ee7a3e990a717"]
  }
 }

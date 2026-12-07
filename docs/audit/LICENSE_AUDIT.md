@@ -148,7 +148,7 @@ agreement.
 | Apache-2.0 label on `mayocream/comic-text-detector-onnx` vs GPL-3.0 origin | unresolved; model optional. |
 | Training-data provenance of all models | not examined. |
 | Whether AI-written code is copyrightable by the author in the relevant jurisdiction | not examined; affects enforceability of any license, not compliance with others'. |
-| Independent confirmation of sections 3 and 5 | pending the independent review this package is prepared for. |
+| Independent confirmation of sections 3 and 5 | Round 3 independent audit (2026-12-07) verified `LICENSE` (GPL-3.0-or-later), `THIRD_PARTY_NOTICES.md`, `package-lock.json` (18 permissive packages), Koharu non-copying evidence, PaddleOCR Apache-2.0 provenance, optional status of `manga-ocr` and `comic-text-detector`, and absence of copyrighted comic pages in git tree and audit package. Not legal advice. |
 
 ## 7. Evaluation: removing the two optional models from the first release
 

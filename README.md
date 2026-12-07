@@ -92,8 +92,10 @@ npm start
 ```
 
 The terminal prints an address of the form `http://localhost:4747/#token=…`. Open **that** address the first time;
-afterwards `http://localhost:4747` works in the same browser. On macOS, double-clicking `AhdComic.command` starts the
-server and opens the right address for you.
+afterwards `http://localhost:4747` works in the same browser. On macOS, double-clicking `AhdComic.command` verifies
+whether AhdComic owns the port (via `tools/verify-instance.mjs` and the session token), starts the server if needed,
+and opens the right address for you. If another program is already using the port, the launcher stops cleanly instead of
+handing your token to it.
 
 The part after `#token=` is a secret that links your browser to your running copy. The server listens on
 `127.0.0.1` only, so other computers cannot reach it, and the token keeps out other user accounts and programs on the
@@ -142,7 +144,8 @@ After compiling, the *Local OCR — macOS* reader works.
 npm test
 ```
 
-Runs the security and interface-language tests (no extra dependencies). See [SECURITY.md](SECURITY.md) and
+Runs the security and interface-language tests (no extra dependencies). Model and derived PaddleOCR dictionary checksums
+can be checked with `node tools/download-models.mjs --verify`. See [SECURITY.md](SECURITY.md) and
 [docs/audit/](docs/audit/) for what is and is not covered.
 
 ## Known limits

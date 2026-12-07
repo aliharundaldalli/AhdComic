@@ -13,9 +13,13 @@ const crypto = require('node:crypto');
 const PORT = Number(process.env.PORT) || 4747;
 const ROOT = path.join(__dirname, 'public');
 // Data folder (database, projects, output): the application folder unless AHD_DATA is set.
+// Resolved once at startup so intentional AHD_DATA paths (including macOS /var -> /private/var or a user symlink)
+// work, while any symlink placed on projects/, output/, .session-token, or ahdcomic.db inside it is refused.
 const DATA = process.env.AHD_DATA || __dirname;
-const OUT = path.join(DATA, 'output');
-const PROJ = path.join(DATA, 'projects'); // unfinished work: pages + texts + edits
+fs.mkdirSync(DATA, { recursive: true, mode: 0o700 }); // AHD_DATA may name a folder that does not exist yet
+const REAL_DATA = fs.realpathSync(DATA);
+const OUT = path.join(REAL_DATA, 'output');
+const PROJ = path.join(REAL_DATA, 'projects'); // unfinished work: pages + texts + edits
 const zlib = require('node:zlib');
 const IMG = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.bmp']);
 const MIME = {
@@ -57,16 +61,24 @@ class Refused extends Error { constructor(status, message) { super(message); thi
    start) hands it to the browser in the URL fragment, which is never sent over the network; the page keeps it in its
    own storage and sends it in the x-ahd-token header. It is not a cookie: cookies are shared between all ports of
    localhost and are attached automatically by the browser, a header is neither. */
-const TOKEN_FILE = path.join(DATA, '.session-token');
+const TOKEN_FILE = path.join(REAL_DATA, '.session-token');
 const NOFOLLOW = fs.constants.O_NOFOLLOW || 0; // not available on Windows; the lstat checks below still apply there
-fs.mkdirSync(DATA, { recursive: true, mode: 0o700 }); // AHD_DATA may name a folder that does not exist yet
 let TOKEN = '';
-try { if (fs.lstatSync(TOKEN_FILE).isFile()) TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch { /* first start */ }
+try {
+  const ls = fs.lstatSync(TOKEN_FILE);
+  if (!ls.isSymbolicLink() && ls.isFile() && ls.nlink === 1) {
+    const fd = fs.openSync(TOKEN_FILE, fs.constants.O_RDONLY | NOFOLLOW);
+    try {
+      const st = fs.fstatSync(fd);
+      if (st.isFile() && st.nlink === 1 && st.size <= 512) TOKEN = fs.readFileSync(fd, 'utf8').trim();
+    } finally { fs.closeSync(fd); }
+  }
+} catch { /* first start */ }
 if (!/^[A-Za-z0-9_-]{43}$/.test(TOKEN)) {
   TOKEN = crypto.randomBytes(32).toString('base64url');
   fs.rmSync(TOKEN_FILE, { force: true });
   const fd = fs.openSync(TOKEN_FILE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
-  fs.writeSync(fd, TOKEN + '\n'); fs.closeSync(fd);
+  try { fs.writeSync(fd, TOKEN + '\n'); } finally { fs.closeSync(fd); }
 }
 fs.chmodSync(TOKEN_FILE, 0o600);
 const tokenOk = (req) => {
@@ -75,13 +87,26 @@ const tokenOk = (req) => {
 };
 
 /* ---------- Files under the data folder ----------
-   Names are cleaned by safeName, but a name can still be a symbolic link that somebody placed in the folder. These
-   helpers refuse links and hard-linked files, both for the sub-folder and for the file, and open the file without
-   following links. (Between the check and the open a folder could be swapped by another process of the same user; the
-   final component is protected by O_NOFOLLOW where the platform has it.) */
+   Both the main sub-roots (projects/, output/) and individual entries inside them are verified with lstat/realpath
+   so symbolic links and hard-linked files cannot escape the resolved data folder. (Between the check and the open
+   a parent folder could be swapped by another process of the same user; the final file is protected by O_NOFOLLOW
+   where the platform has it.) */
+async function safeRoot(base, create) {
+  let st = await fsp.lstat(base).catch(() => null);
+  if (!st) {
+    if (!create) return null;
+    await fsp.mkdir(base, { mode: 0o700 }).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+    st = await fsp.lstat(base).catch(() => null);
+  }
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) throw new Refused(400, 'links are not allowed here');
+  const realBase = await fsp.realpath(base);
+  if (realBase !== base || !inside(REAL_DATA, realBase)) throw new Refused(400, 'links are not allowed here');
+  return realBase;
+}
 async function safeDir(base, name, create) {
-  await fsp.mkdir(base, { recursive: true });
-  const dir = path.join(await fsp.realpath(base), name);
+  const root = await safeRoot(base, create);
+  if (!root) return null;
+  const dir = path.join(root, name);
   if (create) await fsp.mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
   const st = await fsp.lstat(dir).catch(() => null);
   if (!st) return null;
@@ -120,7 +145,13 @@ const LLM_MAX = 32 * 1024 * 1024; // largest provider answer that is passed on
 const loopback = (h) => h === 'localhost' || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h);
 
 // API keys live only in this file; they are never sent back to the browser.
-const DB_FILE = path.join(DATA, 'ahdcomic.db');
+const DB_FILE = path.join(REAL_DATA, 'ahdcomic.db');
+{
+  const ls = fs.lstatSync(DB_FILE, { throwIfNoEntry: false });
+  if (ls && (ls.isSymbolicLink() || !ls.isFile() || ls.nlink > 1)) {
+    throw new Error('ahdcomic.db must be a regular file (links are not allowed)');
+  }
+}
 const db = new DatabaseSync(DB_FILE);
 // Translation cache: if the same text is requested again with the same provider, the API is not called.
 db.exec('CREATE TABLE IF NOT EXISTS tr_cache (provider TEXT, lang TEXT, src TEXT, tr TEXT, PRIMARY KEY (provider, lang, src))');
@@ -149,7 +180,7 @@ function ocrHelper() {
     }
   });
   const die = () => { for (const w of h.waiting.splice(0)) w.bad(new Error('OCR helper exited')); if (helper === h) helper = null; };
-  proc.on('exit', die); proc.on('error', die); proc.stdin.on('error', () => {});
+  proc.on('exit', die); proc.on('error', die); proc.stdin.on('error', () => { });
   return (helper = h);
 }
 let ocrQueue = Promise.resolve();
@@ -172,22 +203,30 @@ function ocr(file) {
     return last;
   };
   const job = ocrQueue.then(attempt);
-  ocrQueue = job.catch(() => {});
+  ocrQueue = job.catch(() => { });
   return job;
 }
 
 // This edition runs only on this computer: there is no login, account or server mode.
 const HOSTS = new Set(['localhost', '127.0.0.1']);
+const VALID_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
+const LLM_PATHS = new Set(['/chat/completions', '/models', '/translate']);
 const send = (res, code, body, type = 'application/json; charset=utf-8') => {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...ISOLATE });
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 };
 const readBody = (req, limit = 80 * 1024 * 1024) => new Promise((ok, bad) => {
   const chunks = []; let n = 0;
-  req.on('data', (c) => { n += c.length; if (n > limit) { bad(new Error('too large')); req.destroy(); } else chunks.push(c); });
+  req.on('data', (c) => { n += c.length; if (n > limit) { bad(new Refused(413, 'too large')); req.destroy(); } else chunks.push(c); });
   req.on('end', () => ok(Buffer.concat(chunks)));
   req.on('error', bad);
 });
+const bodyJson = async (req, limit) => {
+  let j;
+  try { j = JSON.parse((await readBody(req, limit)).toString('utf8')); } catch (e) { if (e instanceof Refused) throw e; throw new Refused(400, 'invalid request'); }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Refused(400, 'invalid request');
+  return j;
+};
 // Signatures of the accepted image formats: JPEG, PNG, GIF, BMP, WebP (RIFF....WEBP), AVIF (....ftyp).
 const looksLikeImage = (b) => b.length > 12 && (
   (b[0] === 0xff && b[1] === 0xd8) || b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ||
@@ -201,14 +240,13 @@ http.createServer(async (req, res) => {
     // Only requests from this machine, addressed to this host (protection against DNS rebinding / other sites).
     // The Host header must be exactly this server: name and port. A page on another site that resolves its own name to
     // 127.0.0.1 (DNS rebinding) sends its own name here and is refused.
-    const [host, hport = '80'] = (req.headers.host || '').split(':');
-    if (!HOSTS.has(host) || hport !== String(PORT)) return send(res, 403, { error: 'forbidden' });
+    if (!VALID_HOSTS.has(String(req.headers.host || '').toLowerCase())) return send(res, 403, { error: 'forbidden' });
     // Cross-site request protection. Browsers attach Origin to cross-origin POSTs and Sec-Fetch-Site to every
     // request; a request that carries either header must come from this app's own page (or be a direct navigation).
     const origin = req.headers.origin;
     if (origin !== undefined) {
       let ok = false;
-      try { const o = new URL(origin); ok = HOSTS.has(o.hostname) && (o.port || '80') === String(PORT) && o.protocol === 'http:'; } catch { ok = false; } // "null" and malformed origins are rejected
+      try { const o = new URL(origin); ok = o.origin === origin && HOSTS.has(o.hostname) && (o.port || '80') === String(PORT) && o.protocol === 'http:' && !o.username && !o.password; } catch { ok = false; } // "null" and malformed origins are rejected
       if (!ok) return send(res, 403, { error: 'forbidden' });
     }
     const site = req.headers['sec-fetch-site'];
@@ -217,6 +255,15 @@ http.createServer(async (req, res) => {
 
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
+    // Launcher identity verification (AHD-04): proves possession of TOKEN via HMAC without revealing TOKEN.
+    if (p === '/identify') {
+      res.setHeader('content-security-policy', API_CSP);
+      if (req.method !== 'GET') return send(res, 405, { error: 'method not allowed' });
+      const nonce = String(url.searchParams.get('nonce') || '');
+      if (!/^[0-9a-f]{32,64}$/.test(nonce)) return send(res, 400, { error: 'invalid request' });
+      const proof = crypto.createHmac('sha256', TOKEN).update(`ahdcomic-identify:${PORT}:${nonce}`).digest('hex');
+      return send(res, 200, { proof });
+    }
     if (p.startsWith('/api/')) {
       res.setHeader('content-security-policy', API_CSP);
       if (!tokenOk(req)) return send(res, 401, { error: 'not signed in' });
@@ -245,9 +292,13 @@ http.createServer(async (req, res) => {
       const ext = path.extname(file).toLowerCase();
       if (!IMG.has(ext)) return send(res, 400, { error: 'not an image' });
       // The name alone is not trusted (a link called x.png may point at any file): the content must start like an image.
-      const st = await fsp.stat(file);
-      if (!st.isFile() || st.size > 200 * 1024 * 1024) return send(res, 400, { error: 'not an image' });
-      const data = await fsp.readFile(file);
+      const fh = await fsp.open(file, fs.constants.O_RDONLY);
+      let data;
+      try {
+        const st = await fh.stat();
+        if (!st.isFile() || st.size > 200 * 1024 * 1024) return send(res, 400, { error: 'not an image' });
+        data = await fh.readFile();
+      } finally { await fh.close(); }
       if (!looksLikeImage(data)) return send(res, 400, { error: 'not an image' });
       return send(res, 200, data, MIME[ext]);
     }
@@ -265,16 +316,18 @@ http.createServer(async (req, res) => {
       if (!looksLikeImage(data)) return send(res, 400, { error: 'not an image' });
       const tmp = path.join(os.tmpdir(), `ahdcomic-${process.pid}-${crypto.randomBytes(12).toString('hex')}.png`);
       await fsp.writeFile(tmp, data, { flag: 'wx', mode: 0o600 }); // 'wx': fails if the name already exists (no link can be followed)
-      const lines = await ocr(tmp).finally(() => fsp.unlink(tmp).catch(() => {}));
+      const lines = await ocr(tmp).finally(() => fsp.unlink(tmp).catch(() => { }));
       if (lines.error) return send(res, 500, lines);
       return send(res, 200, lines);
     }
     // --- Projects: work is written to disk and later reopened where it was left ---
     if (p === '/api/projects') {
+      const root = await safeRoot(PROJ, false);
+      if (!root) return send(res, 200, []);
       const list = [];
-      for (const e of await fsp.readdir(PROJ, { withFileTypes: true }).catch(() => [])) {
+      for (const e of await fsp.readdir(root, { withFileTypes: true }).catch(() => [])) {
         if (!e.isDirectory()) continue; // a linked folder is not a directory entry and is not listed
-        const st = await fsp.lstat(path.join(PROJ, e.name, 'state.json')).catch(() => null);
+        const st = await fsp.lstat(path.join(root, e.name, 'state.json')).catch(() => null);
         if (st && st.isFile()) list.push({ name: e.name, mtime: st.mtimeMs });
       }
       return send(res, 200, list.sort((a, b) => b.mtime - a.mtime));
@@ -300,8 +353,9 @@ http.createServer(async (req, res) => {
     if (p === '/api/project/delete' && req.method === 'POST') {
       const name = safeName(url.searchParams.get('project') || '');
       if (!name) return send(res, 400, { error: 'name missing' });
-      await fsp.mkdir(PROJ, { recursive: true });
-      const target = path.join(await fsp.realpath(PROJ), name), st = await fsp.lstat(target).catch(() => null);
+      const root = await safeRoot(PROJ, false);
+      if (!root) return send(res, 200, { ok: true });
+      const target = path.join(root, name), st = await fsp.lstat(target).catch(() => null);
       if (st && st.isSymbolicLink()) await fsp.unlink(target); // remove the link itself, never what it points at
       else if (st) await fsp.rm(target, { recursive: true, force: true });
       return send(res, 200, { ok: true });
@@ -309,7 +363,8 @@ http.createServer(async (req, res) => {
     // --- CBZ: gathers the pages in output/<project>/ into a single file (uncompressed zip) ---
     if (p === '/api/cbz' && req.method === 'POST') {
       const name = safeName(url.searchParams.get('project') || 'project');
-      const dir = await safeDir(OUT, name, false);
+      const outRoot = await safeRoot(OUT, false);
+      const dir = outRoot ? await safeDir(OUT, name, false) : null;
       const pagesIn = [];
       for (const f of dir ? (await fsp.readdir(dir)).filter((x) => PAGE_FILE.test(x)).sort() : []) {
         const data = await safeRead(dir, f).catch(() => null); // links and non-files are left out
@@ -334,41 +389,49 @@ http.createServer(async (req, res) => {
       const cenBuf = Buffer.concat(central), end = Buffer.alloc(22);
       end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(pagesIn.length, 8); end.writeUInt16LE(pagesIn.length, 10);
       end.writeUInt32LE(cenBuf.length, 12); end.writeUInt32LE(offset, 16);
-      const file = await safeWrite(await fsp.realpath(OUT), name + '.cbz', Buffer.concat([...parts, cenBuf, end]));
+      const file = await safeWrite(outRoot, name + '.cbz', Buffer.concat([...parts, cenBuf, end]));
       return send(res, 200, { file, pages: pagesIn.length });
     }
+    const short = (v, n) => (typeof v === 'string' && v.length <= n ? v : null);
     if (p === '/api/cache/get' && req.method === 'POST') {
-      const { provider, lang, texts } = JSON.parse(await readBody(req, 5e6));
-      if (!Array.isArray(texts)) return send(res, 400, { error: 'invalid request' });
+      const { provider, lang, texts } = await bodyJson(req, 5e6);
+      if (short(provider, 300) === null || short(lang, 100) === null || !Array.isArray(texts) || texts.length > 1000) return send(res, 400, { error: 'invalid request' });
       const q = db.prepare('SELECT tr FROM tr_cache WHERE provider = ? AND lang = ? AND src = ?');
-      return send(res, 200, { hits: texts.map((t) => q.get(String(provider), String(lang), String(t))?.tr ?? null) });
+      return send(res, 200, { hits: texts.map((t) => (short(t, 8000) === null ? null : q.get(provider, lang, t)?.tr ?? null)) });
     }
     if (p === '/api/cache/put' && req.method === 'POST') {
-      const { provider, lang, pairs } = JSON.parse(await readBody(req, 5e6));
-      if (!Array.isArray(pairs) || pairs.some((x) => !Array.isArray(x))) return send(res, 400, { error: 'invalid request' });
+      const { provider, lang, pairs } = await bodyJson(req, 5e6);
+      if (short(provider, 300) === null || short(lang, 100) === null || !Array.isArray(pairs) || pairs.length > 1000) return send(res, 400, { error: 'invalid request' });
       const q = db.prepare('INSERT OR REPLACE INTO tr_cache (provider, lang, src, tr) VALUES (?, ?, ?, ?)');
-      for (const [src, tr] of pairs) if (src && tr) q.run(String(provider), String(lang), String(src), String(tr));
-      return send(res, 200, { ok: true, n: pairs.length });
+      let n = 0;
+      for (const pair of pairs) {
+        if (!Array.isArray(pair)) return send(res, 400, { error: 'invalid request' });
+        const src = short(pair[0], 8000), tr = short(pair[1], 8000);
+        if (src && tr) { q.run(provider, lang, src, tr); n++; }
+      }
+      return send(res, 200, { ok: true, n });
     }
     const owner = ''; // single user
     if (p === '/api/keys') return send(res, 200, { ids: db.prepare('SELECT id FROM ukeys WHERE owner = ?').all(owner).map((r) => r.id) });
     if (p === '/api/key' && req.method === 'POST') {
-      const { id, key } = JSON.parse(await readBody(req, 1e5));
+      const { id, key } = await bodyJson(req, 1e5);
       if (!id || typeof id !== 'string' || id.length > 300) return send(res, 400, { error: 'provider missing' });
       if (key !== undefined && key !== null && (typeof key !== 'string' || key.length > 2000)) return send(res, 400, { error: 'invalid request' });
-      if (key) db.prepare('INSERT INTO ukeys (owner, id, key) VALUES (?, ?, ?) ON CONFLICT(owner, id) DO UPDATE SET key = excluded.key').run(owner, String(id), String(key));
-      else db.prepare('DELETE FROM ukeys WHERE owner = ? AND id = ?').run(owner, String(id));
+      if (key) db.prepare('INSERT INTO ukeys (owner, id, key) VALUES (?, ?, ?) ON CONFLICT(owner, id) DO UPDATE SET key = excluded.key').run(owner, id, key);
+      else db.prepare('DELETE FROM ukeys WHERE owner = ? AND id = ?').run(owner, id);
       return send(res, 200, { ok: true });
     }
     if (p.startsWith('/api/llm/')) {
-      // Forwarding to an OpenAI-compatible endpoint (to avoid browser CORS restrictions).
+      // Forwarding only to the three endpoints used for translation/models (other provider endpoints cannot be reached with this key).
+      const sub = p.slice('/api/llm'.length);
+      if (!LLM_PATHS.has(sub)) return send(res, 404, { error: 'not found' });
       const id = String(req.headers['x-base-url'] || '').replace(/\/+$/, '');
       const key = getKey(id, owner);
       if (!key) return send(res, 400, { error: 'No API key is saved for this provider' });
       const deepl = id === 'deepl';
       const base = deepl ? (key.endsWith(':fx') ? 'https://api-free.deepl.com/v2' : 'https://api.deepl.com/v2') : id;
       // The address is one the user saved a key for; the key is sent only to that address.
-      let target; try { target = new URL(base + p.slice('/api/llm'.length)); } catch { target = null; }
+      let target; try { target = new URL(base + sub); } catch { target = null; }
       if (!target || !/^https?:$/.test(target.protocol) || target.username || target.password) return send(res, 400, { error: 'API address missing' });
       // The key and the text travel unencrypted over plain http. That is accepted only for a model server on this
       // computer; AHD_ALLOW_HTTP=1 lifts the restriction for people who run one elsewhere on a network they trust.
@@ -383,7 +446,7 @@ http.createServer(async (req, res) => {
       const ct = String(r.headers.get('content-type') || '');
       // The answer is read with an upper bound; a provider cannot make the server buffer an endless stream.
       const chunks = []; let size = 0;
-      if (r.body) for await (const c of r.body) { size += c.length; if (size > LLM_MAX) { await r.body.cancel().catch(() => {}); return send(res, 502, { error: 'The answer of the provider is too large' }); } chunks.push(c); }
+      if (r.body) for await (const c of r.body) { size += c.length; if (size > LLM_MAX) { await r.body.cancel().catch(() => { }); return send(res, 502, { error: 'The answer of the provider is too large' }); } chunks.push(c); }
       return send(res, r.status, Buffer.concat(chunks), /^(application\/json|text\/event-stream)\b/i.test(ct) ? ct : 'text/plain; charset=utf-8');
     }
 

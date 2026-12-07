@@ -12,11 +12,15 @@ const LocalReader = (() => {
   const pins = () => pinMap || (pinMap = fetch('/models.json', { cache: 'no-store' }).then((r) => r.json()).then((j) => {
     const map = {};
     for (const g of Object.values(j.groups)) for (const repo of g.repos) for (const [target, , , sha] of repo.files) map['/models/' + target] = sha;
+    for (const [target, [, , , sha]] of Object.entries(j.derived || {})) map['/models/' + target] = sha;
     return map;
   }));
-  // Small text files (vocabulary) are verified the same way.
+  // Small text/dictionary files (vocabulary and PaddleOCR character lists) are verified the same way.
   async function pinnedText(file) {
-    const want = (await pins())[file], buf = await (await fetch(file, { cache: 'no-store' })).arrayBuffer();
+    const want = (await pins())[file];
+    const res = await fetch(file, { cache: 'no-store' });
+    if (!res.ok) throw new Error(t('Could not download the {0} ({1})', file.split('/').pop(), res.status));
+    const buf = await res.arrayBuffer();
     const got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
     if (!want || got !== want) throw new Error(t('The {0} file does not match its pinned checksum. Run "npm run models" again.', file.split('/').pop()));
     return new TextDecoder().decode(buf);
@@ -229,7 +233,13 @@ const LocalReader = (() => {
   let paddleLang = null; // script/reading model dominant in the chapter so far: latin | korean | cjk
   let langTally = {};    // script -> number of letters read (accumulates over the chapter)
   async function paddleRec(lang, onStatus) {
-    if (!dicts[lang]) dicts[lang] = ['', ...(await (await fetch(`/models/paddle/${lang}.json`)).json()), ' ']; // 0 = blank (CTC)
+    if (!dicts[lang]) {
+      const parsed = JSON.parse(await pinnedText(`/models/paddle/${lang}.json`));
+      if (!Array.isArray(parsed) || !parsed.length || !parsed.every((c) => typeof c === 'string')) {
+        throw new Error(t('The {0} file does not match its pinned checksum. Run "npm run models" again.', `${lang}.json`));
+      }
+      dicts[lang] = ['', ...parsed, ' ']; // 0 = blank (CTC)
+    }
     return session('pp-' + lang, `/models/paddle/${lang}.onnx`, onStatus, t('reading model'));
   }
 

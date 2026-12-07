@@ -1,11 +1,12 @@
 # Pre-release security audit
 
-Date: 2026-12-07. Scope: the open edition of AhdComic (this repository), commit recorded in `AUDIT_MANIFEST.md` of
-the audit package.
+Date: 2026-12-07. Scope: the open edition of AhdComic (this repository), commit recorded in `COMMIT_ID.txt` /
+`AUDIT_MANIFEST` of the audit package.
 
-**This is the author's own review, carried out with an AI coding assistant. It is not an independent audit.** The
-same party wrote the code, the tests and this report; blind spots are shared. Treat "passed" as "the test described
-passed", not as "secure".
+Rounds 1–2 were carried out by the author with an AI coding assistant. **Round 3 (2026-12-07) is an independent
+final security audit and verification pass** on commit `df50737`, including pre-fix reproductions, code hardening fixes,
+automated regression tests (`npm test`: 33 tests), and full synthetic headless-Chromium browser tests. Treat "passed" as
+"the test described passed under its stated scope and conditions", not as absolute security.
 
 How each item was checked:
 
@@ -14,6 +15,27 @@ How each item was checked:
   (procedure and observed results in `TEST_RESULTS.md`)
 - **S — source review only** (read, not executed against an attack)
 - **N — not tested**
+
+## 0a. Round 3 — final independent security audit (2026-12-07)
+
+Starting from commit `df50737`, the independent final audit first reproduced open findings **AHD-04**, **AHD-05**,
+**AHD-06**, and newly identified **NEW-01** before writing fixes, then verified every fix with regression tests (`33/33`
+in `npm test`) and synthetic headless Chromium end-to-end runs (`TEST_RESULTS.md`, section 9).
+
+### Fixed in round 3
+
+| # | Severity | Where | Description | Reproduced before the fix | Fix | Regression test |
+|---|---|---|---|---|---|---|
+| AHD-04 | Medium | `AhdComic.command`, `server.js` (`/identify`), `tools/verify-instance.mjs` | `AhdComic.command` trusted any HTTP listener responding on `PORT` as AhdComic and opened `http://localhost:$PORT/#token=...` in the browser; startup polling did not check if the launched server PID exited early (`EADDRINUSE` race). | Yes — foreign HTTP server on `PORT` tricked the unmodified launcher into exiting 0 and opening `#token=...`. | Added non-secret-exposing `GET /identify?nonce=<hex>` HMAC-SHA256 endpoint on `server.js` keyed by `.session-token`, standalone `tools/verify-instance.mjs` verifier using `O_NOFOLLOW` + `crypto.timingSafeEqual`, and hardened `AhdComic.command` (`SERVER_PID` liveness check + fail-closed exit on port conflict). | `AHD-04` test in `tests/security.test.mjs` |
+| AHD-05 | Low | `server.js` (`REAL_DATA`, `safeRoot`, `TOKEN_FILE`, `DB_FILE`) | Inner subdirectories were protected against symlinks, but symlinked `projects/` or `output/` root directories bypassed `safeDir`; `.session-token` and `ahdcomic.db` lacked hardlink/symlink checks on load. | Yes — symlinked `projects/` and `output/` allowed `POST /api/project/put` and `POST /api/save` to write outside `AHD_DATA` (`200`). | Normalized `REAL_DATA = fs.realpathSync(DATA)` (preserving intentional symlinked `AHD_DATA`), added `safeRoot(base, create)` verifying non-symlink real directories inside `REAL_DATA` for `projects/` and `output/`, enforced `lstat`/`O_NOFOLLOW`/`fstat` (`nlink === 1`) on `.session-token` reads, and rejected symlink/hardlink/non-regular `ahdcomic.db` on startup. Windows vs POSIX `O_NOFOLLOW` semantics documented in `SECURITY.md`. | `AHD-05` test in `tests/security.test.mjs` |
+| AHD-06 | Low | `public/models.json`, `tools/download-models.mjs`, `public/local.js` | Derived PaddleOCR JSON dictionaries (`models/paddle/{latin,korean,cjk}.json`) were generated from pinned `.yml` files without their own SHA-256 verification at `--verify` or runtime. | Yes — altering `models/paddle/latin.json` still exited `0` under `node tools/download-models.mjs --verify`. | Added deterministic `derived` SHA-256 and size pins for `paddle/latin.json`, `paddle/korean.json`, and `paddle/cjk.json` in `public/models.json`; included `DERIVED` checks in `--verify` and atomic dictionary writes in `tools/download-models.mjs`; verified derived dictionaries via `pinnedText` on runtime load in `public/local.js`. | `AHD-06` test in `tests/security.test.mjs` + headless Chrome `[16]` |
+| NEW-01 | Medium | `server.js` (`/api/llm/*`, `VALID_HOSTS`, `Origin`) | `/api/llm/*` forwarded arbitrary upstream path suffixes (e.g., `/api/llm/files`) with the saved `Authorization` key header; `Host` check split on `:` allowing malformed values like `localhost:<port>:extra`; `Origin` parser did not reject credentials or canonical mismatches. | Yes — `POST /api/llm/files` reached mock upstream `/v1/files` (`200`) with `Authorization`, and `Host: localhost:<port>:extra` returned `200`. | Enforced `LLM_PATHS = new Set(['/chat/completions', '/models', '/translate'])` allowlist, exact `VALID_HOSTS` (`localhost:<port>`, `127.0.0.1:<port>`), and canonical `o.origin === origin && !o.username && !o.password` check. | `NEW-01` test in `tests/security.test.mjs` |
+| NEW-02 | Low | `server.js` (`/api/file`, `readBody`, `bodyJson`), `public/app.js` (`openProject`) | `/api/file` performed `stat` then `readFile` separately; oversized `readBody` returned HTTP `500`; `/api/cache/{get,put}` and `/api/key` lacked bounded `bodyJson` helper; `openProject` did not validate `Array.isArray(st.pages)`. | Reviewed & hardened in source. | Switched `/api/file` to single-fd `fsp.open` (`fh.stat()` + `fh.readFile()`), threw `Refused(413, 'too large')` in `readBody`, added bounded `bodyJson(req, limit)` and input checks on `/api/cache/{get,put}`, and validated `st.pages` in `openProject`. | `npm test` (`33/33`) + source review |
+
+### Residual risks after round 3
+
+- **R6 (derived PaddleOCR dictionaries)** from Round 2 is **closed** by AHD-06.
+- **R1–R5 and R7** remain as documented below (scoped single-user OS permissions on `.session-token` and `ahdcomic.db`, parent directory TOCTOU above POSIX `O_NOFOLLOW`, Windows junctions/reparse points untested, intentional user-selected `/api/list`/`/api/file` scope, and user-chosen `https`/`AHD_ALLOW_HTTP=1` endpoints).
 
 ## 0. Round 2 — findings of the independent pre-review (added 2026-12-07)
 
@@ -57,7 +79,7 @@ Line numbers in this section refer to the commit of the v2 package. Line numbers
 | R3 | Low | Link checks and the file open are separate steps (time-of-check / time-of-use) for path components above the file itself. `O_NOFOLLOW` covers only the last component. Exploiting it needs write access to the data folder during the request. |
 | R4 | Not tested | Windows: there is no `O_NOFOLLOW`; the `lstat` and `realpath` checks still run, but junctions and reparse points were not tested. The AHD-02 test is skipped on Windows. |
 | R5 | Low | `/api/list` and `/api/file` still read any folder the user account can read (content-checked images only). By design; now behind the token. |
-| R6 | Info | The character dictionaries (`models/paddle/*.json`) are derived from the pinned `.yml` files by the download script and are not themselves pinned. A changed dictionary could only make OCR output wrong text. |
+| R6 | Closed (AHD-06) | Derived character dictionaries (`models/paddle/*.json`) are now pinned in `public/models.json` under `derived`, verified by `tools/download-models.mjs --verify`, and verified at runtime by `public/local.js`. |
 | R7 | Info | With `https`, or with `AHD_ALLOW_HTTP=1`, the proxy will contact private-network addresses the user enters. |
 
 ## 1. Findings
@@ -96,7 +118,8 @@ and mounts, request-body validation, proxy target validation, no redirect follow
 | O8 | Informational | `style-src 'unsafe-inline'` in the CSP | Inline styles are allowed (the app sets element styles). | CSS injection would need an HTML injection first; none was found. | S | Could be tightened later. |
 | O9 | Informational | licensing | Two optional models have unclear license status. | See `LICENSE_AUDIT.md`. | — | Kept optional. |
 
-No Critical or High finding was identified. That statement is limited by the method (self-review).
+No Critical or High finding was identified in Rounds 1–3. Remaining untested platforms and remote providers are listed
+in section 3.
 
 ## 2. Checklist against the requested scope
 

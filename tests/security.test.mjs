@@ -140,7 +140,7 @@ test('malformed and oversized bodies are rejected without crashing', async () =>
     for (const p of ['/api/cache/get', '/api/cache/put', '/api/key']) { const r = await post(p, b); assert.ok(r.status === 400 || r.status === 500, `${p} ${b} -> ${r.status}`); }
   }
   const big = await post('/api/cache/get', Buffer.alloc(6 * 1024 * 1024, 0x61)).catch((e) => ({ status: 'closed:' + e.code }));
-  assert.ok(big.status === 500 || String(big.status).startsWith('closed'), 'oversized JSON body must be refused, got ' + big.status);
+  assert.ok(big.status === 413 || big.status === 500 || String(big.status).startsWith('closed'), 'oversized JSON body must be refused, got ' + big.status);
   assert.equal((await raw('/api/info')).status, 200, 'server still alive');
 });
 
@@ -197,16 +197,18 @@ test('translation proxy: the key goes only to the saved address, redirects are r
   const seen = [];
   const upstream = http.createServer((req, res) => {
     seen.push({ url: req.url, auth: req.headers.authorization || '' });
-    if (req.url.startsWith('/v1/redirect')) { res.writeHead(302, { location: `http://127.0.0.1:${otherPort}/steal` }); return res.end(); }
-    if (req.url.startsWith('/v1/html')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<script>alert(1)</script>'); }
+    if (req.url.startsWith('/red/')) { res.writeHead(302, { location: `http://127.0.0.1:${otherPort}/steal` }); return res.end(); }
+    if (req.url.startsWith('/html/')) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<script>alert(1)</script>'); }
     res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}');
   });
   const other = http.createServer((req, res) => { seen.push({ url: 'OTHER' + req.url, auth: req.headers.authorization || '' }); res.end('x'); });
   await new Promise((ok) => upstream.listen(0, '127.0.0.1', ok)); await new Promise((ok) => other.listen(0, '127.0.0.1', ok));
   const upPort = upstream.address().port, otherPort = other.address().port;
-  const base = `http://127.0.0.1:${upPort}/v1`, KEY = 'sk-test-PROXY-0123456789';
+  const base = `http://127.0.0.1:${upPort}/v1`, baseRed = `http://127.0.0.1:${upPort}/red`, baseHtml = `http://127.0.0.1:${upPort}/html`, KEY = 'sk-test-PROXY-0123456789';
   try {
     await post('/api/key', { id: base, key: KEY });
+    await post('/api/key', { id: baseRed, key: KEY });
+    await post('/api/key', { id: baseHtml, key: KEY });
     const good = await post('/api/llm/chat/completions', { a: 1 }, { 'x-base-url': base });
     assert.equal(good.status, 200); assert.deepEqual(json(good), { ok: true });
     assert.equal(seen.at(-1).auth, 'Bearer ' + KEY);
@@ -214,18 +216,23 @@ test('translation proxy: the key goes only to the saved address, redirects are r
     const noKey = await post('/api/llm/chat/completions', {}, { 'x-base-url': `http://127.0.0.1:${otherPort}/v1` });
     assert.equal(noKey.status, 400); assert.ok(!seen.some((x) => x.url.startsWith('OTHER')));
     // A redirect is not followed: the Authorization header never reaches the second server.
-    const red = await post('/api/llm/redirect', {}, { 'x-base-url': base });
+    const red = await post('/api/llm/chat/completions', {}, { 'x-base-url': baseRed });
     assert.equal(red.status, 500); assert.ok(!seen.some((x) => x.url.startsWith('OTHER')), 'redirect target was contacted');
     assert.ok(!red.body.includes(KEY));
     // An HTML answer is passed on as plain text.
-    const html = await post('/api/llm/html', {}, { 'x-base-url': base });
+    const html = await post('/api/llm/chat/completions', {}, { 'x-base-url': baseHtml });
     assert.match(html.headers['content-type'], /^text\/plain/); assert.equal(html.headers['x-content-type-options'], 'nosniff');
-    // The path cannot move the request to another host.
+    // The path cannot move the request to another host or to non-translation endpoints.
     for (const p of ['/api/llm/@127.0.0.1:' + otherPort + '/x', '/api/llm//127.0.0.1:' + otherPort + '/x', '/api/llm/..%2f..%2fx']) {
       await post(p, {}, { 'x-base-url': base }); assert.ok(!seen.some((x) => x.url.startsWith('OTHER')), p);
     }
     for (const r of [good, noKey, red, html]) assert.ok(!r.body.includes(KEY), 'key echoed');
-  } finally { await post('/api/key', { id: base, key: '' }); upstream.close(); other.close(); }
+  } finally {
+    await post('/api/key', { id: base, key: '' });
+    await post('/api/key', { id: baseRed, key: '' });
+    await post('/api/key', { id: baseHtml, key: '' });
+    upstream.close(); other.close();
+  }
 });
 
 test('client code: no dynamic code execution, no third-party hosts', async () => {
@@ -425,4 +432,183 @@ test('client code: no test hooks and no leftover server-mode code', () => {
   }
   const local = fs.readFileSync(path.join(ROOT, 'public/local.js'), 'utf8');
   assert.ok(local.includes("crypto.subtle.digest('SHA-256'") && local.includes('/models.json'), 'models are verified when they are loaded');
+});
+
+/* ---------- Final security audit regression tests (AHD-04, AHD-05, AHD-06, NEW-01) ---------- */
+
+test('AHD-04: launcher verifies server identity via HMAC and refuses foreign servers / port conflicts', { skip: process.platform === 'win32' }, async () => {
+  // 1) /identify rejects missing/invalid nonces and returns a valid HMAC proof without leaking TOKEN.
+  assert.equal((await raw('/identify')).status, 400);
+  assert.equal((await raw('/identify?nonce=short')).status, 400);
+  assert.equal((await raw('/identify?nonce=' + 'a'.repeat(32), { method: 'POST' })).status, 405);
+  const idRes = await raw('/identify?nonce=' + '0123456789abcdef'.repeat(2), { headers: { 'x-ahd-token': null } });
+  assert.equal(idRes.status, 200);
+  assert.match(json(idRes).proof, /^[0-9a-f]{64}$/);
+  assert.ok(!idRes.body.includes(TOKEN), '/identify must never reveal the token');
+
+  // 2) Launcher against a foreign server mimicking HTTP 200 and fake /identify: must abort and NEVER open browser with token.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-ahd04-'));
+  const stubBin = path.join(tmp, 'bin'); fs.mkdirSync(stubBin);
+  const openLog = path.join(tmp, 'open.log');
+  fs.writeFileSync(path.join(stubBin, 'open'), `#!/bin/bash\necho "$*" >> "${openLog}"\n`, { mode: 0o755 });
+  const foreignPort = await freePort();
+  const foreignSeen = [];
+  const foreign = http.createServer((req, res) => {
+    foreignSeen.push(req.url);
+    if (req.url.startsWith('/identify')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ proof: '0'.repeat(64) })); }
+    res.writeHead(200); res.end('foreign');
+  });
+  await new Promise((ok) => foreign.listen(foreignPort, '127.0.0.1', ok));
+  try {
+    const runLauncher = (port, dataDir) => new Promise((ok) => {
+      const c = spawn('bash', [path.join(ROOT, 'AhdComic.command')], {
+        cwd: ROOT,
+        env: { ...process.env, PORT: String(port), AHD_DATA: dataDir, PATH: `${stubBin}:${path.dirname(process.execPath)}:${process.env.PATH}` },
+      });
+      let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
+      c.on('exit', (code) => ok({ code, out }));
+    });
+
+    const bad = await runLauncher(foreignPort, DATA);
+    assert.notEqual(bad.code, 0, 'launcher must fail on foreign server: ' + bad.out);
+    assert.ok(!fs.existsSync(openLog), 'browser must not be opened against foreign server');
+    assert.ok(foreignSeen.every((u) => !u.includes(TOKEN)), 'token must not be sent to foreign server');
+
+    // 3) Launcher against our verified running instance: exits 0 and opens #token=...
+    const good = await runLauncher(PORT, DATA);
+    assert.equal(good.code, 0, good.out);
+    assert.equal(fs.readFileSync(openLog, 'utf8').trim(), `http://localhost:${PORT}/#token=${TOKEN}`);
+
+    // 4) Launcher against a port occupied by another data folder (wrong .session-token): fails and does not open browser.
+    fs.rmSync(openLog, { force: true });
+    const otherData = path.join(tmp, 'other-data'); fs.mkdirSync(otherData);
+    fs.writeFileSync(path.join(otherData, '.session-token'), 'B'.repeat(43) + '\n', { mode: 0o600 });
+    const wrongData = await runLauncher(PORT, otherData);
+    assert.notEqual(wrongData.code, 0);
+    assert.ok(!fs.existsSync(openLog), 'must not open browser when running server has a different token');
+  } finally {
+    foreign.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('AHD-05: main data roots (projects, output), hard links, and db links are refused; intentional symlinked AHD_DATA works', { skip: process.platform === 'win32' }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-ahd05-'));
+  const outside = path.join(tmp, 'outside'); fs.mkdirSync(outside);
+  const realDataDir = path.join(tmp, 'real-data'); fs.mkdirSync(realDataDir);
+  const linkedDataDir = path.join(tmp, 'linked-data');
+  fs.symlinkSync(realDataDir, linkedDataDir); // intentional symlinked AHD_DATA
+
+  const p2 = await freePort();
+  const srv = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, PORT: String(p2), AHD_DATA: linkedDataDir }, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await new Promise((ok, bad) => { srv.stdout.on('data', (d) => { if (String(d).includes('http://')) ok(); }); srv.on('exit', (c) => bad(new Error('exited ' + c))); setTimeout(() => bad(new Error('timeout')), 15000); });
+    const tok = fs.readFileSync(path.join(realDataDir, '.session-token'), 'utf8').trim();
+    const call = (pathname, method = 'GET', body) => raw(pathname, { port: p2, method, body, headers: { host: `localhost:${p2}`, 'x-ahd-token': tok } });
+
+    // 1) Intentional symlinked AHD_DATA works normally before tampering.
+    assert.equal((await call('/api/project/put?project=ok&name=state.json', 'POST', '{"ok":1}')).status, 200);
+    assert.equal((await call('/api/save?project=ok&name=001.png', 'POST', PNG)).status, 200);
+
+    // 2) Replace projects/ and output/ main roots with symlinks pointing outside.
+    fs.rmSync(path.join(realDataDir, 'projects'), { recursive: true, force: true });
+    fs.rmSync(path.join(realDataDir, 'output'), { recursive: true, force: true });
+    fs.symlinkSync(outside, path.join(realDataDir, 'projects'));
+    fs.symlinkSync(outside, path.join(realDataDir, 'output'));
+
+    assert.equal((await call('/api/project/put?project=esc&name=state.json', 'POST', '{"x":1}')).status, 400);
+    assert.equal((await call('/api/projects')).status, 400);
+    assert.equal((await call('/api/project/delete?project=esc', 'POST', '')).status, 400);
+    assert.equal((await call('/api/save?project=esc&name=001.png', 'POST', PNG)).status, 400);
+    assert.equal((await call('/api/cbz?project=esc', 'POST', '')).status, 400);
+    assert.ok(!fs.existsSync(path.join(outside, 'esc')), 'nothing written through symlinked projects/ or output/ root');
+
+    // 3) Hard-linked files inside a valid project folder are refused.
+    fs.rmSync(path.join(realDataDir, 'projects'));
+    const hp = path.join(realDataDir, 'projects', 'hardproj'); fs.mkdirSync(hp, { recursive: true });
+    const outFile = path.join(outside, 'secret.json'); fs.writeFileSync(outFile, '{"HARD":"outside"}');
+    fs.linkSync(outFile, path.join(hp, 'state.json'));
+    assert.equal((await call('/api/project/get?project=hardproj&name=state.json')).status, 400);
+    assert.equal((await call('/api/project/put?project=hardproj&name=state.json', 'POST', '{"over":1}')).status, 400);
+    assert.equal(fs.readFileSync(outFile, 'utf8'), '{"HARD":"outside"}');
+
+    // 4) Symlinked ahdcomic.db prevents startup instead of opening external database.
+    const dbLinkDir = path.join(tmp, 'dblink'); fs.mkdirSync(dbLinkDir);
+    fs.symlinkSync(path.join(outside, 'ext.db'), path.join(dbLinkDir, 'ahdcomic.db'));
+    const badStart = await new Promise((ok) => {
+      const c = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, PORT: String(p2 + 1), AHD_DATA: dbLinkDir }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let err = ''; c.stderr.on('data', (d) => { err += d; });
+      c.on('exit', (code) => ok({ code, err }));
+    });
+    assert.notEqual(badStart.code, 0);
+    assert.match(badStart.err, /regular file/);
+  } finally {
+    srv.kill();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('AHD-06: PaddleOCR character dictionaries are pinned, verified, and repaired when corrupted', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'models.json'), 'utf8'));
+  assert.ok(manifest.derived && typeof manifest.derived === 'object', 'models.json must define derived dictionary pins');
+  for (const lang of ['latin', 'korean', 'cjk']) {
+    const entry = manifest.derived[`paddle/${lang}.json`];
+    assert.ok(Array.isArray(entry) && entry[0] === 'paddle' && Number.isInteger(entry[2]) && entry[2] > 0 && /^[0-9a-f]{64}$/.test(entry[3]), `derived pin for ${lang}`);
+  }
+  const localSrc = fs.readFileSync(path.join(ROOT, 'public/local.js'), 'utf8');
+  assert.ok(localSrc.includes('j.derived') && localSrc.includes('pinnedText(`/models/paddle/${lang}.json`)'), 'local.js must verify PaddleOCR dictionaries via pinnedText');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ahdcomic-ahd06-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'tools')); fs.mkdirSync(path.join(tmp, 'public')); fs.mkdirSync(path.join(tmp, 'models', 'paddle'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'tools', 'download-models.mjs'), path.join(tmp, 'tools', 'download-models.mjs'));
+    fs.copyFileSync(path.join(ROOT, 'public', 'models.json'), path.join(tmp, 'public', 'models.json'));
+    const runVerify = (args) => new Promise((ok) => {
+      const c = spawn(process.execPath, ['tools/download-models.mjs', ...args], { cwd: tmp, env: { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:1', NODE_USE_ENV_PROXY: '1' } });
+      let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
+      c.on('exit', (code) => ok({ code, out }));
+    });
+    // Missing dictionary fails --verify.
+    const miss = await runVerify(['--verify', 'paddle']);
+    assert.equal(miss.code, 1);
+    assert.match(miss.out, /MISSING\s+paddle\/latin\.json/);
+    // Corrupted dictionary fails --verify with MISMATCH.
+    fs.writeFileSync(path.join(tmp, 'models', 'paddle', 'latin.json'), '["TAMPERED"]');
+    const bad = await runVerify(['--verify', 'paddle']);
+    assert.equal(bad.code, 1);
+    assert.match(bad.out, /MISMATCH\s+paddle\/latin\.json/);
+
+    // If local paddle models are present in ROOT, verify offline regeneration fixes corrupted latin.json.
+    const realPaddle = path.join(ROOT, 'models', 'paddle');
+    if (fs.existsSync(path.join(realPaddle, 'det.onnx')) && fs.existsSync(path.join(realPaddle, 'latin.yml'))) {
+      for (const fn of fs.readdirSync(realPaddle)) fs.copyFileSync(path.join(realPaddle, fn), path.join(tmp, 'models', 'paddle', fn));
+      fs.writeFileSync(path.join(tmp, 'models', 'paddle', 'latin.json'), '["TAMPERED"]');
+      assert.equal((await runVerify(['--verify', 'paddle'])).code, 1);
+      const regen = await runVerify(['paddle']);
+      assert.equal(regen.code, 0, regen.out);
+      assert.equal((await runVerify(['--verify', 'paddle'])).code, 0);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('NEW-01: /api/llm/* allows only translation paths and rejects malformed Host/Origin values', async () => {
+  const seen = [];
+  const upstream = http.createServer((req, res) => { seen.push(req.url); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
+  await new Promise((ok) => upstream.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${upstream.address().port}/v1`;
+  try {
+    await post('/api/key', { id: base, key: 'sk-test-ALLOWLIST-0000' });
+    for (const p of ['/api/llm/files', '/api/llm/fine_tuning/jobs', '/api/llm/batches', '/api/llm/admin']) {
+      assert.equal((await post(p, {}, { 'x-base-url': base })).status, 404, p);
+    }
+    assert.equal(seen.length, 0, 'disallowed upstream endpoints must never be contacted');
+    assert.equal((await raw('/api/info', { headers: { host: `localhost:${PORT}:extra` } })).status, 403);
+    assert.equal((await raw('/api/info', { headers: { origin: `http://localhost:${PORT}/extra` } })).status, 403);
+    assert.equal((await raw('/api/info', { headers: { origin: `http://u:p@localhost:${PORT}` } })).status, 403);
+  } finally {
+    await post('/api/key', { id: base, key: '' });
+    upstream.close();
+  }
 });

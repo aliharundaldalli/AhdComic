@@ -32,7 +32,18 @@ Status on 2026-12-07. `[x]` done and verified, `[ ]` open. Nothing has been push
 - [ ] Decision: remove the two optional models from the first release, or keep them optional (`LICENSE_AUDIT.md` section 7)
 - [ ] Second look by the independent reviewer
 
-## Waiting for the independent review
+## Round 3 — Final independent audit (2026-12-07)
+
+- [x] AHD-04 launcher HMAC-SHA256 port verification (`/identify` + `tools/verify-instance.mjs` + `SERVER_PID` startup race check); regression test
+- [x] AHD-05 root `projects/` and `output/` symlink checks (`safeRoot`), intentional `AHD_DATA` symlink preservation (`REAL_DATA`), `.session-token` & `ahdcomic.db` link/hardlink rejection; regression test
+- [x] AHD-06 derived PaddleOCR character dictionaries (`paddle/{latin,korean,cjk}.json`) pinned in `public/models.json`, verified in `download-models.mjs --verify` and `public/local.js`; regression + browser test
+- [x] NEW-01 `/api/llm/*` subpath allowlist (`/chat/completions`, `/models`, `/translate`), strict `VALID_HOSTS` and canonical `Origin` check; regression test
+- [x] NEW-02 single-fd `/api/file`, HTTP `413` on oversized `readBody`, bounded `bodyJson` on cache/key endpoints, `openProject` `st.pages` validation
+- [x] Documentation synchronized (`SECURITY.md` auth wording fixed, `README.md`, `README.tr.md`, `docs/ARCHITECTURE.md`, `docs/audit/*`)
+- [x] Full `npm test` (33/33), `npm audit` (0 vulns), `download-models.mjs --verify`, and synthetic headless Chrome browser suite verified
+- [x] Final clean local commit on `main` and final audit archive (`AhdComic-Final-Release-Audit.zip`) prepared outside repository (no GitHub push)
+
+## Waiting for the author before publishing
 
 - [ ] Independent reviewer has gone through `SECURITY_AUDIT.md` and `LICENSE_AUDIT.md`
 - [ ] Findings from the review addressed or explicitly accepted

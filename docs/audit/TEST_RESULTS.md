@@ -360,3 +360,55 @@ npm test
 Not re-run in round 2: the export/import, output-format and editing checks of section 5 (the code paths they use
 were not changed, apart from the removal of the test hooks). Not tested at all: a hostile vision-model answer against
 the real vision reader (no provider); `aiItems()` was reviewed in source.
+
+## 9. Round 3 — final independent audit (A and M)
+
+### Pre-fix reproductions on commit `df50737`
+
+- **AHD-04**: `AhdComic.command` against a foreign HTTP listener on `PORT` exited `0` (`"AhdComic is already running."`) and passed `http://localhost:<port>/#token=...` to `open`.
+- **AHD-05**: Symlinked `projects/` and `output/` root directories bypassed `safeDir`, returning HTTP `200` on `POST /api/project/put` and `POST /api/save` outside `AHD_DATA`.
+- **AHD-06**: `node tools/download-models.mjs --verify` exited `0` after `models/paddle/latin.json` was tampered.
+- **NEW-01**: `POST /api/llm/files` reached mock upstream `/v1/files` (`200`) with `Authorization`, and `Host: localhost:<port>:extra` returned `200`.
+
+### Automated tests after Round 3 fixes (`A`)
+
+```text
+> ahdcomic@1.0.0 test
+> node --test "tests/*.test.mjs"
+...
+✔ AHD-04: launcher verifies server identity via HMAC and refuses foreign servers / port conflicts
+✔ AHD-05: main data roots (projects, output), hard links, and db links are refused; intentional symlinked AHD_DATA works
+✔ AHD-06: PaddleOCR character dictionaries are pinned, verified, and repaired when corrupted
+✔ NEW-01: /api/llm/* allows only translation paths and rejects malformed Host/Origin values
+ℹ tests 33
+ℹ suites 0
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+```
+
+- `node tools/download-models.mjs --verify`: exit `0`; all ONNX/YML/vocab files plus derived `paddle/latin.json`, `paddle/korean.json`, and `paddle/cjk.json` printed `ok`.
+- `npm audit --package-lock-only`: `found 0 vulnerabilities` (18 packages in `package-lock.json`).
+
+### Headless Chromium end-to-end synthetic tests (`M`, all 16 checks passed)
+
+1. Unauthenticated access notice (`#authNotice`) displayed cleanly before token pairing.
+2. Authorized `#token=` navigation stripped the token hash from `location.href`.
+3. English ↔ Turkish interface switching verified (`Translation` / `"Tümünü çevir"`).
+4. Long strip (`06-long-strip.png`) auto-sliced into 3 pages (`manhwa`); 5 multi-script fixtures loaded as `manga`.
+5. Local PaddleOCR + LaMa pipeline completed on all 5 synthetic script pages (`01`–`05`).
+6. OCR output verified across Latin, Korean, vertical Japanese, Chinese, and tilted/SFX synthetic pages.
+7. Bubble split (`6 -> 7`) and merge (`7 -> 6`) verified.
+8. Box kind switch (`bubble` -> `art`) and LaMa redraw verified.
+9. JSON export, malformed JSON error rejection, and hostile XSS / `__proto__` import verified without code execution (`window.__xss` stayed `null`, `({}).polluted` undefined).
+10. Local `tests/mock-llm.mjs` `Fetch models`: `5 models found; "mock-short" selected`.
+11. `mock-broken` AI response handled safely (`Could not scan: No JSON found`).
+12. `Save to folder` wrote 5 output files under `output/synthproj`.
+13. Full reload and project reopen (`Opened "fixtures": 5 pages.`) verified.
+14. All 5 download export formats verified by magic bytes and archive entry extensions: `fixtures.cbz` (`651357` B, 5 `.jpg`), `fixtures.zip` (`651357` B JPG / `1306161` B PNG, 5 entries each), `fixtures-clean.zip` (`519269` B, 5 `.png`), `fixtures.pdf` (`653370` B, `%PDF-`).
+15. Network isolation check: `24` resource loads, `0` external URLs (all `127.0.0.1`).
+16. Tampered `models/paddle/latin.json` safely rejected in browser (`Done; 1 pages have errors (click the page).`).
+
+Not tested in Round 3 (`N`): Windows, Linux, Safari, Firefox, Edge, real remote API providers (`DeepL`, `OpenAI`, `Gemini`, `Claude`, `DeepSeek`, `GLM`), real remote vision OCR/per-box AI, physically disconnected NIC, and fuzzing.

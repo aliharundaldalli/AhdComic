@@ -24,13 +24,14 @@ browser (public/)                                   local server (server.js, 127
 
 | File | Lines | Role |
 |---|---|---|
-| `server.js` | ~420 | HTTP server on Node.js built-ins only (`node:http`, `node:sqlite`, `node:fs`). Request gate (Host / Origin / Sec-Fetch-Site / method / session token), link-safe file helpers, static files, local folder access, projects, key store, translation cache, provider proxy. |
+| `server.js` | ~510 | HTTP server on Node.js built-ins only (`node:http`, `node:sqlite`, `node:fs`). Request gate (Host / Origin / Sec-Fetch-Site / method / session token), `/identify` HMAC challenge endpoint, root & file link-safe helpers (`safeRoot`, `safeDir`, `safeRead`, `safeWrite`), static files, local folder access, projects, key store, translation cache, allowlisted provider proxy (`/api/llm/*`). |
 | `public/app.js` | ~1830 | Application state, page list, editor, typesetting (fitting text to bubble shapes), erase tools, JSON export/import, ZIP/CBZ/PDF writers, project save/restore. |
 | `public/local.js` | ~650 | `LocalReader`: PaddleOCR pipeline (detection, recognition, reading order, bubble grouping, vertical and tilted text), optional comic-text-detector + manga-ocr path, LaMa inpainting. |
 | `public/auth.js` | ~45 | Takes the session token from the address the launcher opens, keeps it in the page's own storage and adds it to every request to the app's API. |
-| `public/models.json` | — | Pinned revision, size and SHA-256 of every model file; read by the download script and by `local.js`. |
+| `public/models.json` | — | Pinned revision, size and SHA-256 of every model file and derived PaddleOCR character dictionary (`derived`); read by the download script and verified on every load by `local.js`. |
 | `public/i18n.js`, `public/lang/tr.*.js` | ~420 | Interface language. English strings are the source; other languages are dictionaries keyed by the English string. |
-| `tools/download-models.mjs` | ~130 | Downloads models from Hugging Face at pinned revisions and verifies SHA-256. |
+| `tools/download-models.mjs` | ~180 | Downloads models from Hugging Face at pinned revisions, builds derived JSON dictionaries atomically, and verifies SHA-256. |
+| `tools/verify-instance.mjs` | ~70 | Launcher helper used by `AhdComic.command` to verify via HMAC-SHA256 on `/identify` that the running server owns `.session-token`. |
 | `tools/ocr.swift` | ~30 | Optional macOS helper that calls Apple's Vision text recognition. |
 | `tests/` | — | `security.test.mjs` (server), `i18n.test.mjs` (interface language), fixtures and a mock provider for browser tests. |
 
@@ -79,8 +80,8 @@ no telemetry, no automatic update, no CDN resources.
 ## Request gate, in order
 
 1. `Host` must be exactly `localhost:<port>` or `127.0.0.1:<port>`.
-2. `Origin`, when present, must be the app's own origin; `Sec-Fetch-Site`, when present, must be `same-origin` or `none`.
+2. `Origin`, when present, must be the app's own origin (same canonical `origin`, no credentials); `Sec-Fetch-Site`, when present, must be `same-origin` or `none`.
 3. Only GET, HEAD and POST.
-4. Every path under `/api/` needs the session token in the `x-ahd-token` header (compared in constant time) and gets
-   the response header `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox`.
-5. Static files (`public/`, `/models/`, `/ort/`) need no token: they contain no user data and no secret.
+4. `GET /identify?nonce=<hex>` answers with an HMAC-SHA256 proof keyed by the server's loaded session token without exposing the token itself; used by the macOS launcher to verify port ownership.
+5. Every path under `/api/` needs the session token in the `x-ahd-token` header (compared in constant time) and gets the response header `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox`. `/api/llm/*` additionally restricts paths to `/chat/completions`, `/models`, and `/translate`.
+6. Static files (`public/`, `/models/`, `/ort/`) need no token: they contain no user data and no secret, and must resolve inside their directory root.

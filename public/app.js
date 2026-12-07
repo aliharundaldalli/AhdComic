@@ -121,7 +121,8 @@ async function openProject(name) {
   const get = (n) => fetch(`/api/project/get?project=${encodeURIComponent(name)}&name=${n}`);
   const r = await get('state.json');
   if (!r.ok) return status(t('Could not open the project.'));
-  const st = await r.json();
+  const st = await r.json().catch(() => null);
+  if (!st || typeof st !== 'object' || !Array.isArray(st.pages)) return status(t('Could not open the project.'));
   await saveChain; projectName = '';
   resetPages(); LocalReader.reset(); chapters = []; $('chapterBox').hidden = true;
   $('pages').classList.toggle('strip', !!st.strip);

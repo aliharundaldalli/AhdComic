@@ -92,8 +92,9 @@ npm start
 ```
 
 Terminalde `http://localhost:4747/#token=…` biçiminde bir adres yazar. İlk seferde **o** adresi açın; sonrasında aynı
-tarayıcıda `http://localhost:4747` yeterlidir. macOS'ta `AhdComic.command` dosyasına çift tıklamak sunucuyu başlatır
-ve doğru adresi sizin için açar.
+tarayıcıda `http://localhost:4747` yeterlidir. macOS'ta `AhdComic.command` dosyasına çift tıklamak kapının gerçekten
+AhdComic'e ait olduğunu (`tools/verify-instance.mjs` ve oturum belirteci ile) doğrular, gerekirse sunucuyu başlatır ve
+doğru adresi sizin için açar. Kapıyı başka bir program kullanıyorsa belirtecinizi ona vermeden güvenle durur.
 
 `#token=` sonrasındaki bölüm, tarayıcınızı çalışan kopyanıza bağlayan bir gizli anahtardır. Sunucu yalnızca
 `127.0.0.1` adresini dinler; başka bilgisayarlar erişemez. Belirteç ise aynı bilgisayardaki, onu bilmeyen başka
@@ -143,8 +144,9 @@ Derledikten sonra *Yerel OCR — macOS* okuyucusu çalışır.
 npm test
 ```
 
-Güvenlik ve arayüz dili testlerini çalıştırır (ek bağımlılık gerekmez). Neyin kapsandığı, neyin kapsanmadığı için
-[SECURITY.md](SECURITY.md) ve [docs/audit/](docs/audit/) klasörüne bakın.
+Güvenlik ve arayüz dili testlerini çalıştırır (ek bağımlılık gerekmez). İndirilen model ve türetilmiş PaddleOCR
+sözlüklerinin SHA-256 doğrulaması için `node tools/download-models.mjs --verify` komutunu kullanabilirsiniz. Neyin
+kapsandığı, neyin kapsanmadığı için [SECURITY.md](SECURITY.md) ve [docs/audit/](docs/audit/) klasörüne bakın.
 
 ## Bilinen sınırlar
 
