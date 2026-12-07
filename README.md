@@ -51,7 +51,7 @@ the data it receives is governed by that provider's terms, not by this project.
 
 - [Node.js](https://nodejs.org) 22.5 or newer
 - A current Chrome, Edge or Safari
-- About 250 MB of disk space for the default models (about 500 MB with the optional ones)
+- About 250 MB of disk space for the default models (about 800 MB with both optional models)
 
 ## Install
 
@@ -75,14 +75,16 @@ The last command downloads the default models (PaddleOCR PP-OCRv5 and LaMa) from
 `models/`. Every file is pinned to an exact revision and verified against a SHA-256 digest; a file that does not match
 is not kept. The app checks the same digests again each time it loads a model. This repository contains no model files.
 
-Two more models are **optional** and are not downloaded by default because their license status is unclear
-(see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
+Two more models are **optional** and are not downloaded by default due to download size (`manga-ocr`, ~440 MB) and
+license/dataset provenance notes (`detector` has an unresolved weight-license chain — see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
 
 ```bash
 node tools/download-models.mjs manga-ocr detector
 ```
 
-Without them everything still works; with them, Japanese pages get a dedicated recognizer and text on artwork is
+Without them everything still works; with them, Japanese pages get a dedicated recognizer (`mayocream/manga-ocr-onnx`,
+Apache-2.0 conversion of `kha-white/manga-ocr-base`, trained on Manga109-s + synthetic data) and text on artwork is
 erased along the letter shapes instead of as a box.
 
 ## Run

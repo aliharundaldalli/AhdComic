@@ -55,22 +55,27 @@ Each file is pinned to the repository revision below and verified against a SHA-
 The PaddleOCR models are published by the PaddlePaddle organisation itself, so publisher and license are consistent.
 The LaMa conversion is published by a third party; its label matches the licenses of the works it derives from.
 
-### Optional set — license status unclear, not downloaded by default
+### Optional set — not downloaded by default (user choice from upstream sources)
 
-| Model | Repository @ revision | License stated by the repository | Original work and its license | Open question |
+| Model | Repository @ revision | License stated by the repository | Original work, training data & known provenance | Notes & unresolved points |
 |---|---|---|---|---|
-| Manga OCR (Japanese recognition) | `l0wgear/manga-ocr-2025-onnx` @ `e8b27bbd` | **none stated** | manga-ocr (`kha-white/manga-ocr`) — Apache-2.0; `jzhang533/manga-ocr-base-2025` — Apache-2.0 | The conversion's publisher states no license. The underlying models are Apache-2.0, which permits redistribution of derivatives, but the publisher has not confirmed the terms for these files. |
-| Comic Text Detector (text regions and letter mask) | `mayocream/comic-text-detector-onnx` @ `a5d67ec7` | Apache-2.0 | comic-text-detector (`dmMaze/comic-text-detector`) — **GPL-3.0** | The conversion is labelled Apache-2.0 but the project it comes from is GPL-3.0. Whether the label is valid, and whether trained weights carry the license of the code that produced them, is not settled. |
+| Manga OCR (Japanese recognition) | `mayocream/manga-ocr-onnx` @ `24b12778` | Apache-2.0 | `kha-white/manga-ocr` / `kha-white/manga-ocr-base` — **Apache-2.0**; repository card lists dataset `hal-utokyo/Manga109-s` (and synthetic text crops described upstream). | ONNX conversion via `optimum-cli` matches the upstream Apache-2.0 license. Kept optional due to size (~440 MB) and dataset provenance visibility. Downstream distribution must still respect any applicable third-party rights or dataset terms if weights are redistributed. |
+| Comic Text Detector (text regions and letter mask) | `mayocream/comic-text-detector-onnx` @ `a5d67ec7` | Apache-2.0 | `dmMaze/comic-text-detector` — source code **GPL-3.0** (using YOLOv5 GPL-3.0 training scripts). Upstream README states training data of ~13k images: 1/3 **Manga109-s** (restricted 87-volume dataset permitting research/commercial ML outputs under its terms), 1/3 **DCM** (Digital Comic Museum), and 1/3 synthetic images (~4k from `t.me/SugarPic` with undocumented image license, annotated via `manga-image-translator` and `Manga-Text-Segmentation`). | **Weight license chain cannot be conclusively verified.** Source-code license (GPL-3.0 for training/inference code) and trained-weight licensing can differ legally: the ONNX publisher labels the weights Apache-2.0, while the upstream code is GPL-3.0 and training inputs mix Manga109-s, DCM, and synthetic images without public dataset redistribution rights. Kept optional and undistributed. |
 
 What this means in practice:
 
-- AhdComic does not distribute these files. If you download them, you do so from their publishers under whatever
-  terms actually apply.
-- If you **redistribute** either model (for example in a bundle or an installer), resolve the question first:
-  ask the publisher, or convert the model yourself from the original source and follow the original license
-  (for the detector: GPL-3.0).
-- AhdComic's code being GPL-3.0-or-later does not resolve these questions. It only means that, should the detector
-  weights be considered GPL-3.0, using them together with this code creates no license conflict.
+- AhdComic does not distribute these files. If you download them, you fetch them directly from their Hugging Face
+  repositories under whatever terms apply.
+- For **Manga OCR**, both the original project and the ONNX conversion state Apache-2.0; keeping it optional avoids
+  forcing a ~440 MB download on users who do not read vertical Japanese manga and documents its `Manga109-s` training
+  provenance.
+- For **Comic Text Detector**, the Apache-2.0 tag on the ONNX mirror does not resolve the relationship between the
+  upstream GPL-3.0 codebase, the training datasets (`Manga109-s`, `DCM`, synthetic images), and the converted weights. If
+  you **redistribute** the detector weights (for example in a bundle or installer), do not rely on a blanket assumption
+  that no third-party obligations exist — review the upstream GPL-3.0 code and training-data terms independently, or
+  omit the optional weights.
+- AhdComic's code being GPL-3.0-or-later does not settle the weight license chain for users who redistribute weights;
+  it only ensures compatibility with GPL-3.0 on AhdComic's own source side.
 
 Without the optional set: Latin-script languages, Korean, Chinese and Japanese are still read (by PP-OCRv5),
 bubbles are cleaned, the erase brush works and marked sound effects are inpainted. What is lost is the dedicated

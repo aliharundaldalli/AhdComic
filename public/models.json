@@ -51,22 +51,22 @@
   },
   "manga-ocr": {
    "optional": true,
-   "note": "Japanese OCR. LICENSE STATUS UNCLEAR: this ONNX conversion repository states no license (the models it is derived from are Apache-2.0).",
+   "note": "Japanese OCR (ONNX conversion of kha-white/manga-ocr-base). Repository label: Apache-2.0 (original project: Apache-2.0; trained on Manga109-s + synthetic data). Optional (~440 MB).",
    "repos": [
     {
-     "repo": "l0wgear/manga-ocr-2025-onnx",
-     "rev": "e8b27bbd3f424fe3877e0bda704d6a920e4f0a33",
+     "repo": "mayocream/manga-ocr-onnx",
+     "rev": "24b12778d85800835e2ca409236de281b8ab7b9f",
      "files": [
-      ["manga-ocr/encoder_model.onnx", "encoder_model.onnx", 22356885, "f87668ae0f62d6f032dac6b213e8c0fea84cd15895ac8cab624cc9a2f49d4a27"],
-      ["manga-ocr/decoder_model.onnx", "decoder_model.onnx", 118053454, "6b1fb216d542c4b2a4fa5b9d7ae3522081eb85fb959d2cecd28055af956a8a5e"],
-      ["manga-ocr/vocab.txt", "vocab.txt", 0, "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d"]
+      ["manga-ocr/encoder_model.onnx", "encoder_model.onnx", 343454249, "15fa8155fe9bc1a7d25d9bb353debaa4def033d0174e907dbd2dd6d995def85f"],
+      ["manga-ocr/decoder_model.onnx", "decoder_model.onnx", 117480262, "ef7765261e9d1cdc34d89356986c2bbc2a082897f753a89605ae80fdfa61f5e8"],
+      ["manga-ocr/vocab.txt", "vocab.txt", 30216, "5cb5c5586d98a2f331d9f8828e4586479b0611bfba5d8c3b6dadffc84d6a36a3"]
      ]
     }
    ]
   },
   "detector": {
    "optional": true,
-   "note": "Comic text detector. LICENSE STATUS UNCLEAR: the ONNX repository is labelled Apache-2.0, the project it was converted from is GPL-3.0.",
+   "note": "Comic text detector. LICENSE STATUS UNCLEAR: ONNX repository is labelled Apache-2.0, original training code (dmMaze/comic-text-detector) is GPL-3.0, and training data includes Manga109-s, DCM, and synthetic images; weight license chain cannot be conclusively verified.",
    "repos": [
     {
      "repo": "mayocream/comic-text-detector-onnx",

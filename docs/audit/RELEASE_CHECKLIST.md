@@ -29,8 +29,8 @@ Status on 2026-12-07. `[x]` done and verified, `[ ]` open. Nothing has been push
 - [x] Models verified by SHA-256 on every load; one pin list; `--verify` fails on missing required files
 - [x] Test hooks and leftover server-mode code removed
 - [x] Audit documents updated; second package built (`AhdComic-PreRelease-Audit-v2.zip`)
-- [ ] Decision: remove the two optional models from the first release, or keep them optional (`LICENSE_AUDIT.md` section 7)
-- [ ] Second look by the independent reviewer
+- [x] Decision: keep both `manga-ocr` and `comic-text-detector` optional (`LICENSE_AUDIT.md` section 8) — switched `manga-ocr` to Apache-2.0 `mayocream/manga-ocr-onnx` and retained `mayocream/comic-text-detector-onnx` with explicit GPL-3.0 / Apache-2.0 / Manga109-s dataset provenance notes
+- [x] Final independent review (`Round 3`, `1da94a7`)
 
 ## Round 3 — Final independent audit (2026-12-07)
 
@@ -43,12 +43,18 @@ Status on 2026-12-07. `[x]` done and verified, `[ ]` open. Nothing has been push
 - [x] Full `npm test` (33/33), `npm audit` (0 vulns), `download-models.mjs --verify`, and synthetic headless Chrome browser suite verified
 - [x] Final clean local commit on `main` and final audit archive (`AhdComic-Final-Release-Audit.zip`) prepared outside repository (no GitHub push)
 
-## Waiting for the author before publishing
+## Release Candidate 1.0.0 — model & license finalization (2026-12-07)
 
-- [ ] Independent reviewer has gone through `SECURITY_AUDIT.md` and `LICENSE_AUDIT.md`
-- [ ] Findings from the review addressed or explicitly accepted
-- [ ] Decision on the license confirmed (GPL-3.0-or-later is the current choice; see `LICENSE_AUDIT.md` section 5)
-- [ ] Decision on the two optional models (keep optional / remove / replace)
+- [x] Migrated optional `manga-ocr` to `mayocream/manga-ocr-onnx@24b12778` (Apache-2.0, `public/models.json` pins + CRLF vocab handling in `public/local.js`) after side-by-side WASM benchmark
+- [x] Retained `mayocream/comic-text-detector-onnx@a5d67ec7` as optional and documented HF `Apache-2.0`, upstream `GPL-3.0`, and `Manga109-s` / `DCM` / synthetic training provenance without overstating license certainty
+- [x] Verified default install leaves optional groups un-downloaded, `manga-ocr` downloads & verifies from HF, `--verify` passes on all files, `npm test` (33/33) passes, and browser regression passes for vertical/horizontal Japanese, Comic Text Detector + LaMa, and PaddleOCR + LaMa
+- [x] Local RC commit created and `AhdComic-Release-Candidate-1.0.0.zip` packaged outside repository (no GitHub push)
+
+## Confirmed decisions and pre-publish items
+
+- [x] Code license confirmed as `GPL-3.0-or-later`
+- [x] Optional models policy confirmed (keep both optional; `manga-ocr` switched to `mayocream/manga-ocr-onnx`)
+- [ ] Optional: review unresolved detector weight license chain before any future third-party weight bundling (no action needed while weights stay undistributed and optional)
 
 ## Not yet tested (decide whether to test before release)
 

@@ -51,7 +51,7 @@ proje değil, o sağlayıcının koşulları belirler.
 
 - [Node.js](https://nodejs.org) 22.5 ya da üstü
 - Güncel bir Chrome, Edge ya da Safari
-- Varsayılan modeller için yaklaşık 250 MB disk alanı (isteğe bağlı olanlarla yaklaşık 500 MB)
+- Varsayılan modeller için yaklaşık 250 MB disk alanı (isteğe bağlı iki modelle birlikte yaklaşık 800 MB)
 
 ## Kurulum
 
@@ -75,14 +75,16 @@ Son komut varsayılan modelleri (PaddleOCR PP-OCRv5 ve LaMa) kendi yayıncılar�
 indirir. Her dosya belirli bir sürüme sabitlenmiştir ve SHA-256 özetiyle doğrulanır; uyuşmayan dosya tutulmaz.
 Uygulama bir modeli her yükleyişinde aynı özetleri yeniden denetler. Bu depoda model dosyası yoktur.
 
-İki model daha **isteğe bağlıdır** ve lisans durumları belirsiz olduğu için varsayılan olarak indirilmez
-(bkz. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
+İki model daha **isteğe bağlıdır** ve boyutları (`manga-ocr` ~440 MB) ile lisans/veri kümesi köken notları nedeniyle
+varsayılan olarak indirilmez (`detector` ağırlıklarının lisans zinciri kesin olarak doğrulanamamaktadır — bkz.
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)):
 
 ```bash
 node tools/download-models.mjs manga-ocr detector
 ```
 
-Onlar olmadan da her şey çalışır; onlarla Japonca sayfalar için ayrı bir okuyucu devreye girer ve çizim üstündeki
+Onlar olmadan da her şey çalışır; onlarla Japonca sayfalar için ayrı bir okuyucu (`mayocream/manga-ocr-onnx`,
+Apache-2.0, `kha-white/manga-ocr-base` türevi, Manga109-s + sentetik veri eğitimi) devreye girer ve çizim üstündeki
 yazı kutu olarak değil harf biçimine göre silinir.
 
 ## Çalıştırma

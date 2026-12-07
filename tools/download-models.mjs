@@ -117,5 +117,5 @@ if (groups.includes('paddle')) {
   }
 }
 const skipped = Object.keys(GROUPS).filter((g) => GROUPS[g].optional && !groups.includes(g));
-if (skipped.length) console.log(`\nNot downloaded (optional, license status unclear; see THIRD_PARTY_NOTICES.md): ${skipped.join(', ')}`);
+if (skipped.length) console.log(`\nNot downloaded (optional; see THIRD_PARTY_NOTICES.md for sizes and license notes): ${skipped.join(', ')}`);
 console.log('Done. Models:', root);

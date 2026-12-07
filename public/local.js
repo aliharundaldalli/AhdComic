@@ -85,7 +85,7 @@ const LocalReader = (() => {
     await loadDet(onStatus);
     enc = await session('enc', '/models/manga-ocr/encoder_model.onnx', onStatus, t('OCR model'));
     dec = await session('dec', '/models/manga-ocr/decoder_model.onnx', onStatus, t('OCR model'));
-    if (!vocab) vocab = (await pinnedText('/models/manga-ocr/vocab.txt')).split('\n');
+    if (!vocab) vocab = (await pinnedText('/models/manga-ocr/vocab.txt')).split(/\r?\n/);
   }
 
   const canvasOf = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };

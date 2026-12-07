@@ -412,3 +412,33 @@ the real vision reader (no provider); `aiItems()` was reviewed in source.
 16. Tampered `models/paddle/latin.json` safely rejected in browser (`Done; 1 pages have errors (click the page).`).
 
 Not tested in Round 3 (`N`): Windows, Linux, Safari, Firefox, Edge, real remote API providers (`DeepL`, `OpenAI`, `Gemini`, `Claude`, `DeepSeek`, `GLM`), real remote vision OCR/per-box AI, physically disconnected NIC, and fuzzing.
+
+## 10. Release Candidate 1.0.0 — Manga OCR migration & model verification (2026-12-07)
+
+### Side-by-side WASM benchmark (`onnxruntime-web` 1.31.1, headless Chromium)
+
+| Metric | Previous (`l0wgear/manga-ocr-2025-onnx`) | Migrated (`mayocream/manga-ocr-onnx`) |
+|---|---|---|
+| Encoder + decoder + vocab size | 140.4 MB (`22,356,885` + `118,053,454` + `24,072` B) | 461.0 MB (`343,454,249` + `117,480,262` + `30,216` B) |
+| Model fetch + WASM load time | `1310 ms` (`616` fetch + `547` enc + `147` dec) | `5110 ms` (`3997` fetch + `997` enc + `116` dec) |
+| Used JS heap (`performance.memory`) | `286 MB` | `577 MB` |
+| ONNX tensor schema | `pixel_values` -> `last_hidden_state`; `input_ids`+`encoder_hidden_states` -> `logits` | Identical (`6144` vocab entries; CRLF endings handled in `public/local.js`) |
+| Vertical Japanese (`03-japanese-vertical.png`, 4 bubbles) | `4/4` exact (`1301 ms` total: `430`, `238`, `451`, `182` ms) | `4/4` exact (`4220 ms` total: `1188`, `974`, `1160`, `898` ms) |
+| Horizontal Japanese (detector-cropped 4 bubbles) | `2/4` exact (character errors in bubbles 1 and 4; `2084 ms`) | `4/4` exact (`4903 ms`: `1149`, `1142`, `1222`, `1390` ms) |
+
+### Download, checksum, and unit test verification (`A`)
+
+- Default install (`node tools/download-models.mjs` in isolated directory): exit `0`; printed `Not downloaded (optional; see THIRD_PARTY_NOTICES.md for sizes and license notes): manga-ocr, detector`; confirmed neither optional directory was created.
+- Real Hugging Face download (`node tools/download-models.mjs manga-ocr` from `mayocream/manga-ocr-onnx@24b12778`): downloaded & verified SHA-256 for `encoder_model.onnx` (`327.5 MB`), `decoder_model.onnx` (`112.0 MB`), and `vocab.txt` (`30,216` B).
+- `node tools/download-models.mjs --verify`: exit `0`; all default models, both optional groups (`manga-ocr`, `detector`), and derived dictionaries (`paddle/{latin,korean,cjk}.json`) printed `ok`.
+- `npm test`: `33/33` tests pass (`0` fail, `0` skipped, `0` cancelled).
+- `npm audit --package-lock-only`: `found 0 vulnerabilities` (18 packages).
+
+### End-to-end headless Chromium regression suite (`M`)
+
+1. Model selection & interface language (`#reader` options `local`, `vision`, `api`; EN ↔ TR labels): passed.
+2. Vertical Japanese (`03-japanese-vertical.png` via `Comic Text Detector` + `mayocream/manga-ocr-onnx`): `4/4` (`['今日はいい天気ですね', 'そうですね', '一緒に公園へ行きましょう', 'はい!']`).
+3. Horizontal Japanese: verified both full-page PaddleOCR CJK path (`4/4` bubbles) and mixed vertical+horizontal `Detector + mayocream/manga-ocr-onnx` path (`4/4` bubbles).
+4. PaddleOCR + Comic Text Detector letter-mask + LaMa regression (`01-latin`, `02-korean`, `04-chinese`, `05-tilted-and-sfx` with `art`-marked LaMa redraw): passed without regression.
+
+Not tested in RC 1.0.0 (`N`): Windows, Linux, Safari, Firefox, Edge, real remote API providers (`DeepL`, `OpenAI`, `Gemini`, `Claude`, `DeepSeek`, `GLM`), real vision API reader / per-box `AI` button, physically disconnected NIC, and multi-tab fuzzing.

@@ -96,13 +96,14 @@ GitHub API. [verified] by transcript search. The same caveat about training-data
 
 | Question | PP-OCRv5 (4 files) | LaMa manga | Manga OCR ONNX | Comic Text Detector ONNX |
 |---|---|---|---|---|
-| Publisher of the files | PaddlePaddle (the authors) | third party (`mayocream`) | third party (`l0wgear`) | third party (`mayocream`) |
-| License stated on the repository | Apache-2.0 [verified] | Apache-2.0 [verified] | **none** [verified] | Apache-2.0 [verified] |
-| License of the original work | Apache-2.0 [verified] | LaMa Apache-2.0; lama-manga MIT [verified] | manga-ocr Apache-2.0; manga-ocr-base-2025 Apache-2.0 [verified] | **GPL-3.0** [verified] |
-| **Using** the model locally | permitted | permitted | no license grants use explicitly; the underlying work is Apache-2.0 | permitted under either reading (GPL-3.0 does not restrict running) |
-| **Distributing the weights** | permitted with notice | permitted with notice | **unclear** — no license from the converter | **unclear** — Apache-2.0 label vs GPL-3.0 origin; if GPL-3.0 applies, redistribution must follow it |
+| Publisher of the files | PaddlePaddle (the authors) | third party (`mayocream`) | third party (`mayocream`) | third party (`mayocream`) |
+| License stated on the repository | Apache-2.0 [verified] | Apache-2.0 [verified] | Apache-2.0 [verified] | Apache-2.0 [verified] |
+| License of the original work | Apache-2.0 [verified] | LaMa Apache-2.0; lama-manga MIT [verified] | `kha-white/manga-ocr` / `manga-ocr-base` Apache-2.0 [verified] | **GPL-3.0** (`dmMaze/comic-text-detector`) [verified] |
+| Training datasets (per model cards / upstream README) | PaddleOCR datasets | Manga/inpainting data | `hal-utokyo/Manga109-s` + synthetic data [verified on HF card] | ~13k images: 1/3 **Manga109-s**, 1/3 **DCM**, 1/3 synthetic (~4k from `t.me/SugarPic`, annotated via `manga-image-translator` / `Manga-Text-Segmentation`) [verified on upstream README] |
+| **Using** the model locally | permitted | permitted | permitted (Apache-2.0) | permitted under either reading (GPL-3.0 does not restrict running locally) |
+| **Distributing the weights** | permitted with notice | permitted with notice | Apache-2.0 stated by both upstream & converter; verify dataset downstream terms if bundling | **unclear / unverified chain** — source-code GPL-3.0 vs converter Apache-2.0 label vs mixed `Manga109-s`/`DCM`/synthetic training inputs |
 | Effect on **this application's source license** | none | none | none | see section 5 |
-| Decision | default download | default download | optional, not downloaded by default | optional, not downloaded by default |
+| Decision | default download | default download | optional (~440 MB), not downloaded by default | optional, not downloaded by default |
 
 AhdComic distributes none of these files. The download script fetches them from the publishers at pinned revisions
 and verifies SHA-256 digests, which were confirmed by an actual download on 2026-12-07 (log in the audit package).
@@ -144,8 +145,8 @@ agreement.
 
 | Item | Status |
 |---|---|
-| License of `l0wgear/manga-ocr-2025-onnx` | unresolved; model optional. Could be resolved by asking the publisher or converting from the Apache-2.0 original. |
-| Apache-2.0 label on `mayocream/comic-text-detector-onnx` vs GPL-3.0 origin | unresolved; model optional. |
+| `manga-ocr` model license | Switched from unlicensed `l0wgear/manga-ocr-2025-onnx` to Apache-2.0 `mayocream/manga-ocr-onnx` (`kha-white/manga-ocr-base`, `Manga109-s` + synthetic data). Kept optional due to ~440 MB size and dataset provenance transparency. |
+| Apache-2.0 label on `mayocream/comic-text-detector-onnx` vs GPL-3.0 origin & datasets | **Unresolved — kept optional.** Source-code license (`GPL-3.0` + YOLOv5 training scripts) and trained-weight license can differ legally, and training data mixes `Manga109-s`, `DCM`, and synthetic images (`t.me/SugarPic`). The complete license chain for redistributed weights cannot be conclusively verified. |
 | Training-data provenance of all models | not examined. |
 | Whether AI-written code is copyrightable by the author in the relevant jurisdiction | not examined; affects enforceability of any license, not compliance with others'. |
 | Independent confirmation of sections 3 and 5 | Round 3 independent audit (2026-12-07) verified `LICENSE` (GPL-3.0-or-later), `THIRD_PARTY_NOTICES.md`, `package-lock.json` (18 permissive packages), Koharu non-copying evidence, PaddleOCR Apache-2.0 provenance, optional status of `manga-ocr` and `comic-text-detector`, and absence of copyrighted comic pages in git tree and audit package. Not legal advice. |
@@ -177,3 +178,16 @@ are converted from the Apache-2.0 / GPL-3.0 originals under known terms.
 
 This is a product decision for the author and has not been carried out: the instruction for this round was to
 evaluate the effect and to keep existing features unchanged.
+
+## 8. Release candidate 1.0.0 decisions (2026-12-07)
+
+The author finalized the optional-model policy for Release Candidate 1.0.0:
+
+1. **Both `manga-ocr` and `comic-text-detector` remain optional** (never bundled in Git, never downloaded by default).
+2. **Manga OCR migrated to `mayocream/manga-ocr-onnx` (`24b12778d85800835e2ca409236de281b8ab7b9f`)**:
+   - Carries an explicit `Apache-2.0` declaration matching the upstream `kha-white/manga-ocr-base` (`Apache-2.0`) model.
+   - Tested in headless Chromium (`onnxruntime-web` 1.31.1 WASM): identical tensor I/O signatures, identical 6,144-entry vocabulary (`vocab.txt` uses CRLF line endings; `public/local.js` split updated to `/\r?\n/`), `4/4` vertical Japanese accuracy, and improved `4/4` horizontal Japanese accuracy vs `2/4` on `l0wgear/manga-ocr-2025-onnx`. Kept optional because the encoder is ~328 MiB (~440 MB total group) and uses `Manga109-s` provenance.
+3. **Comic Text Detector remains on `mayocream/comic-text-detector-onnx` (`a5d67ec772adef819ef5b0e7aa701fcf4c8bf74a`)**:
+   - Documents the Hugging Face `Apache-2.0` declaration alongside the `GPL-3.0` license of `dmMaze/comic-text-detector` and its training dataset provenance (`1/3 Manga109-s`, `1/3 DCM`, `1/3 synthetic` including ~4k `t.me/SugarPic` images).
+   - Explicitly acknowledges that source-code licenses and model-weight licenses are distinct legal questions and that the converted weight license chain cannot be verified without remaining ambiguity.
+4. **AhdComic source license remains `GPL-3.0-or-later`**, covering AhdComic's own code and remaining compatible with all npm dependencies and model groups.
